@@ -1,0 +1,14 @@
+torch
+torchvision
+numpy
+scipy
+scikit-image
+pillow
+opencv-python
+albumentations
+timm
+einops
+pyyaml
+packaging
+ninja
+cython

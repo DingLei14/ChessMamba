@@ -1,0 +1,143 @@
+import argparse
+import os
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+
+from datasets import build_dataset
+from utils.engine import ensure_dir, evaluate_loader, load_config, poly_lr, set_seed, to_device
+from utils.losses import SemanticConsistencyLoss
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train ChessMamba")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--data-root", default=None)
+    parser.add_argument("--save-dir", default=None)
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--num-workers", type=int, default=None)
+    return parser.parse_args()
+
+
+def build_loaders(cfg):
+    train_set = build_dataset(
+        cfg["dataset"],
+        cfg["data_root"],
+        "train",
+        crop_size=cfg["crop_size"],
+        training=True,
+        crop_nums=cfg.get("crop_nums", 4),
+    )
+    val_set = build_dataset(
+        cfg["dataset"], cfg["data_root"], "val", crop_size=cfg["crop_size"], training=False
+    )
+    workers = int(cfg.get("num_workers", 4))
+    train_loader = DataLoader(
+        train_set,
+        batch_size=cfg["batch_size"],
+        shuffle=True,
+        num_workers=workers,
+        drop_last=True,
+        pin_memory=torch.cuda.is_available(),
+    )
+    val_loader = DataLoader(
+        val_set,
+        batch_size=cfg.get("val_batch_size", cfg["batch_size"]),
+        shuffle=False,
+        num_workers=workers,
+        pin_memory=torch.cuda.is_available(),
+    )
+    return train_loader, val_loader
+
+
+def scd_loss(outputs, batch, sim_loss):
+    sem_t1, sem_t2, change_logits = outputs
+    loss_bce = F.binary_cross_entropy_with_logits(change_logits, batch["label"].float().unsqueeze(1))
+    loss_sem = 0.5 * (
+        F.cross_entropy(sem_t1, batch["label_t1"].long()) + F.cross_entropy(sem_t2, batch["label_t2"].long())
+    )
+    loss_sim = sim_loss(sem_t1, sem_t2, batch["label"])
+    return loss_bce + loss_sem + loss_sim
+
+
+def main():
+    args = parse_args()
+    cfg = load_config(
+        args.config,
+        {
+            "data_root": args.data_root,
+            "save_dir": args.save_dir,
+            "epochs": args.epochs,
+            "batch_size": args.batch_size,
+            "seed": args.seed,
+            "num_workers": args.num_workers,
+        },
+    )
+    set_seed(int(cfg.get("seed", 0)))
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    save_dir = ensure_dir(cfg["save_dir"])
+
+    from models import build_model
+
+    model = build_model(
+        cfg["task"],
+        num_classes=cfg["num_classes"],
+        heterogeneous=cfg.get("heterogeneous", False),
+        drop_path_rate=cfg.get("drop_path_rate", 0.1),
+        pretrained=cfg.get("pretrained", True),
+        pretrained_path=cfg.get("pretrained_path"),
+    ).to(device)
+
+    train_loader, val_loader = build_loaders(cfg)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"], betas=(0.9, 0.999))
+    sim_loss = SemanticConsistencyLoss().to(device)
+    max_iter = max(1, len(train_loader) * cfg["epochs"])
+    best_score = -1.0
+    best_path = os.path.join(save_dir, "best.pth")
+    global_iter = 0
+
+    for epoch in range(cfg["epochs"]):
+        model.train()
+        running = 0.0
+        for step, batch in enumerate(train_loader, start=1):
+            batch = to_device(batch, device)
+            lr = poly_lr(cfg["lr"], global_iter, max_iter, cfg.get("poly_power", 1.5))
+            for group in optimizer.param_groups:
+                group["lr"] = lr
+
+            outputs = model(batch["img_t1"].float(), batch["img_t2"].float())
+            if cfg["task"] == "bcd":
+                loss = F.binary_cross_entropy_with_logits(outputs, batch["label"].float().unsqueeze(1))
+            elif cfg["task"] == "scd":
+                loss = scd_loss(outputs, batch, sim_loss)
+            else:
+                loss = F.cross_entropy(outputs, batch["label"].long())
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            running += float(loss.item())
+            global_iter += 1
+            if step % 20 == 0 or step == len(train_loader):
+                print(
+                    f"epoch {epoch + 1}/{cfg['epochs']} step {step}/{len(train_loader)} "
+                    f"lr {lr:.6f} loss {running / step:.4f}"
+                )
+
+        metrics = evaluate_loader(model, val_loader, cfg, device, tta=False)
+        score = float(metrics[cfg.get("select_metric", "miou")])
+        print(f"epoch {epoch + 1} val {metrics}")
+        if score > best_score:
+            best_score = score
+            torch.save({"model": model.state_dict(), "cfg": cfg, "metrics": metrics}, best_path)
+            print(f"saved best checkpoint to {best_path} ({cfg.get('select_metric')}={best_score:.4f})")
+
+    print("training finished")
+
+
+if __name__ == "__main__":
+    main()

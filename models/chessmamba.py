@@ -1,0 +1,552 @@
+"""ChessMamba: Chessboard Shuffle + Mono-Context Aggregated SSM for change detection."""
+
+from __future__ import annotations
+
+import os
+import pickle
+import sys
+import warnings
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .dysample import DySample
+
+_SPATIAL_ROOT = Path(__file__).resolve().parent / "spatial_mamba"
+_DWCONV_ROOT = _SPATIAL_ROOT / "kernels" / "dwconv2d"
+if str(_DWCONV_ROOT) not in sys.path:
+    sys.path.insert(0, str(_DWCONV_ROOT))
+
+from .spatial_mamba.classification.models.spatialmamba import (  # noqa: E402
+    Backbone_SpatialMamba,
+    StructureAwareSSM,
+)
+
+try:
+    from Dwconv.dwconv_layer import DepthwiseFunction
+except Exception:
+    DepthwiseFunction = None
+
+
+DEFAULT_PRETRAINED = (
+    _SPATIAL_ROOT / "pretrained" / "upernet_spatialmamba_4xb4-160k_ade20k-512x512_tiny_iter_144000.pth"
+)
+
+
+class _MmMeta(type):
+    def __getattr__(cls, name):
+        def _call(*args, **kwargs):
+            return cls()
+
+        return _call
+
+
+class _MmDummy(metaclass=_MmMeta):
+    """Stand-in so ADE20K checkpoints can unpickle without installing mmengine."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __setstate__(self, state):
+        pass
+
+
+class _MmUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if module.startswith(("mmengine", "mmcv", "mmdet", "mmseg", "mmpretrain")):
+            return _MmDummy
+        return super().find_class(module, name)
+
+
+def _torch_load_ignoring_mm(path):
+    import types
+
+    pm = types.ModuleType("checkpoint_pickle")
+    pm.Unpickler = _MmUnpickler
+    pm.load = pickle.load
+    return torch.load(path, map_location="cpu", weights_only=False, pickle_module=pm)
+
+
+def to_snake(x_cl: torch.Tensor) -> torch.Tensor:
+    """Row-wise zigzag scan on channels-last maps."""
+    if x_cl.dim() != 4:
+        return x_cl
+    _, h, w, _ = x_cl.shape
+    if w <= 1 or h <= 1:
+        return x_cl
+    x_snake = x_cl.clone()
+    x_snake[:, 1::2] = torch.flip(x_snake[:, 1::2], dims=[2])
+    return x_snake
+
+
+class ChessboardShuffle(nn.Module):
+    """Interleave bi-temporal tokens and apply snake scanning."""
+
+    def forward(self, feat_t1: torch.Tensor, feat_t2: torch.Tensor) -> torch.Tensor:
+        # NCHW -> NHWC, then column-wise interleave to (B, H, 2W, C)
+        x1 = feat_t1.permute(0, 2, 3, 1).contiguous()
+        x2 = feat_t2.permute(0, 2, 3, 1).contiguous()
+        x_pair = torch.stack([x1, x2], dim=3)
+        b, h, w, _, c = x_pair.shape
+        x_int = x_pair.reshape(b, h, w * 2, c)
+        return to_snake(x_int)
+
+    @staticmethod
+    def restore(x_int: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        x_int = to_snake(x_int)
+        b, h, w2, c = x_int.shape
+        w = w2 // 2
+        y_pair = x_int.reshape(b, h, w, 2, c)
+        y1 = y_pair[:, :, :, 0, :].permute(0, 3, 1, 2).contiguous()
+        y2 = y_pair[:, :, :, 1, :].permute(0, 3, 1, 2).contiguous()
+        return y1, y2
+
+
+class MCASF(nn.Module):
+    """Mono-Context Aggregated State Fusion with even dilations {1, 2, 4}."""
+
+    def __init__(self, dim: int):
+        super().__init__()
+        self.dim = dim
+        self.kernel_3 = nn.Parameter(torch.ones(dim, 1, 3, 3))
+        self.kernel_3_1 = nn.Parameter(torch.ones(dim, 1, 3, 3))
+        self.kernel_3_2 = nn.Parameter(torch.ones(dim, 1, 3, 3))
+        self.alpha = nn.Parameter(torch.ones(3), requires_grad=True)
+        mask = torch.tensor(
+            [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]], dtype=torch.float32
+        ).view(1, 1, 3, 3)
+        self.register_buffer("mask3", mask)
+
+    @staticmethod
+    def padding(input_tensor, padding):
+        return F.pad(input_tensor, padding, mode="replicate")
+
+    def forward(self, h: torch.Tensor):
+        if self.training:
+            k3 = self.kernel_3 * self.mask3
+            h1 = F.conv2d(self.padding(h, (1, 1, 1, 1)), k3, padding=0, dilation=1, groups=self.dim)
+            h2 = F.conv2d(self.padding(h, (2, 2, 2, 2)), self.kernel_3_1, padding=0, dilation=2, groups=self.dim)
+            h3 = F.conv2d(self.padding(h, (4, 4, 4, 4)), self.kernel_3_2, padding=0, dilation=4, groups=self.dim)
+            return self.alpha[0] * h1 + self.alpha[1] * h2 + self.alpha[2] * h3
+
+        if not hasattr(self, "_merge_weight"):
+            weight = torch.zeros((self.dim, 1, 9, 9), device=h.device, dtype=h.dtype)
+            weight[:, :, 4:5, 4:5] = self.alpha[0] * self.kernel_3[:, :, 1:2, 1:2]
+            weight[:, :, 3:4, 3:4] = self.alpha[0] * self.kernel_3[:, :, 0:1, 0:1]
+            weight[:, :, 3:4, 5:6] = self.alpha[0] * self.kernel_3[:, :, 0:1, 2:3]
+            weight[:, :, 5:6, 3:4] = self.alpha[0] * self.kernel_3[:, :, 2:3, 0:1]
+            weight[:, :, 5:6, 5:6] = self.alpha[0] * self.kernel_3[:, :, 2:3, 2:3]
+
+            weight[:, :, 2:3, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 0:1]
+            weight[:, :, 2:3, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 1:2]
+            weight[:, :, 2:3, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 2:3]
+            weight[:, :, 4:5, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 0:1]
+            weight[:, :, 4:5, 4:5] += self.alpha[1] * self.kernel_3_1[:, :, 1:2, 1:2]
+            weight[:, :, 4:5, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 2:3]
+            weight[:, :, 6:7, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 0:1]
+            weight[:, :, 6:7, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 1:2]
+            weight[:, :, 6:7, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 2:3]
+
+            weight[:, :, 0:1, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 0:1]
+            weight[:, :, 0:1, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 1:2]
+            weight[:, :, 0:1, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 2:3]
+            weight[:, :, 4:5, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 0:1]
+            weight[:, :, 4:5, 4:5] += self.alpha[2] * self.kernel_3_2[:, :, 1:2, 1:2]
+            weight[:, :, 4:5, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 2:3]
+            weight[:, :, 8:9, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 0:1]
+            weight[:, :, 8:9, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 1:2]
+            weight[:, :, 8:9, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 2:3]
+            self._merge_weight = weight
+
+        if DepthwiseFunction is not None:
+            return DepthwiseFunction.apply(h, self._merge_weight, None, 4, 4, False)
+        return F.conv2d(h, self._merge_weight, padding=4, groups=self.dim)
+
+
+def patch_state_fusion_to_mcasf(module: nn.Module) -> None:
+    """Replace Spatial-Mamba state fusion with MCA-SF."""
+    layers = getattr(module, "layers", None)
+    if layers is None:
+        return
+    for layer in layers:
+        for blk in layer.blocks:
+            sf = getattr(blk.self_attention, "state_fusion", None)
+            if sf is None:
+                continue
+            new_sf = MCASF(sf.dim).to(next(blk.parameters()).device)
+            with torch.no_grad():
+                new_sf.kernel_3.copy_(sf.kernel_3)
+                if hasattr(sf, "kernel_3_1"):
+                    new_sf.kernel_3_1.copy_(sf.kernel_3_1)
+                if hasattr(sf, "kernel_3_2"):
+                    new_sf.kernel_3_2.copy_(sf.kernel_3_2)
+                if hasattr(sf, "alpha") and sf.alpha.numel() == 3:
+                    new_sf.alpha.copy_(sf.alpha)
+            blk.self_attention.state_fusion = new_sf
+
+
+class MCASSM(nn.Module):
+    """Mono-Context Aggregated SSM used inside each ChessMamba block."""
+
+    def __init__(self, channels: int, d_state: int = 1):
+        super().__init__()
+        self.ssm = StructureAwareSSM(d_model=channels, d_state=d_state)
+        self.ssm.state_fusion = MCASF(self.ssm.d_inner)
+
+    def forward(self, x_nhwc: torch.Tensor) -> torch.Tensor:
+        return self.ssm(x_nhwc)
+
+
+class ChessMambaBlock(nn.Module):
+    """Chessboard Shuffle + MCA-SSM + de-interleave."""
+
+    def __init__(self, channels: int, d_state: int = 1):
+        super().__init__()
+        self.shuffle = ChessboardShuffle()
+        self.ssm = MCASSM(channels, d_state=d_state)
+
+    def forward(self, feat_t1: torch.Tensor, feat_t2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        x_int = self.shuffle(feat_t1, feat_t2)
+        y_int = self.ssm(x_int)
+        return self.shuffle.restore(y_int)
+
+
+class GroupFusion(nn.Module):
+    def __init__(self, channels: int):
+        super().__init__()
+        self.fuse = nn.Sequential(
+            nn.Conv2d(2 * channels, channels, kernel_size=1, groups=channels, bias=False),
+            nn.BatchNorm2d(channels),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(channels, channels, kernel_size=3, padding=1, groups=channels, bias=False),
+            nn.BatchNorm2d(channels),
+        )
+
+    def forward(self, feat_t1: torch.Tensor, feat_t2: torch.Tensor) -> torch.Tensor:
+        return self.fuse(torch.cat([feat_t1, feat_t2], dim=1))
+
+
+class ChessMambaStage(nn.Module):
+    """Per-scale ChessMamba interaction, fusion, and channel reduction."""
+
+    def __init__(self, channels: int, fpn_channels: int, num_layers: int = 1, d_state: int = 1):
+        super().__init__()
+        self.layers = nn.ModuleList(
+            [ChessMambaBlock(channels, d_state=d_state) for _ in range(max(1, num_layers))]
+        )
+        self.fusion = GroupFusion(channels)
+        self.reduce = nn.Sequential(
+            nn.Conv2d(channels, fpn_channels, kernel_size=1, bias=False),
+            nn.BatchNorm2d(fpn_channels),
+            nn.ReLU(inplace=True),
+        )
+
+    def forward(self, feat_t1: torch.Tensor, feat_t2: torch.Tensor) -> torch.Tensor:
+        x1, x2 = feat_t1, feat_t2
+        for layer in self.layers:
+            x1, x2 = layer(x1, x2)
+        return self.reduce(self.fusion(x1, x2))
+
+
+class ChessMambaDecoder(nn.Module):
+    """Multi-scale ChessMamba decoder with DySample alignment and concat-refine."""
+
+    class ReduceRefine(nn.Module):
+        def __init__(self, in_channels: int, out_channels: int):
+            super().__init__()
+            self.reduce = nn.Sequential(
+                nn.Conv2d(in_channels, out_channels, kernel_size=1, bias=False),
+                nn.BatchNorm2d(out_channels),
+                nn.ReLU(inplace=True),
+            )
+            self.refine = nn.Sequential(
+                nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False),
+                nn.BatchNorm2d(out_channels),
+                nn.ReLU(inplace=True),
+            )
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.refine(self.reduce(x))
+
+    def __init__(self, dims: list | tuple, fpn_channels: int = 256, d_state: int = 1):
+        super().__init__()
+        self.fpn_channels = fpn_channels
+        self.num_scales = len(dims)
+        self.top_block = ChessMambaStage(channels=dims[-1], fpn_channels=fpn_channels, d_state=d_state)
+        self.per_level = nn.ModuleList(
+            [ChessMambaStage(channels=c, fpn_channels=fpn_channels, d_state=d_state) for c in dims[:-1]]
+        )
+        self.align_upsample = DySample(in_channels=fpn_channels, scale=2, style="lp", groups=4, dyscope=False)
+        self.concat_refine = self.ReduceRefine(in_channels=fpn_channels * self.num_scales, out_channels=fpn_channels)
+
+    def _upsample_to(self, x: torch.Tensor, target_hw: tuple[int, int]) -> torch.Tensor:
+        h, w = x.shape[2], x.shape[3]
+        th, tw = target_hw
+        while (h < th) or (w < tw):
+            x = self.align_upsample(x)
+            h, w = x.shape[2], x.shape[3]
+            if h >= th and w >= tw:
+                break
+        if (h, w) != (th, tw):
+            x = F.interpolate(x, size=target_hw, mode="bilinear", align_corners=False)
+        return x
+
+    def forward(self, feats_t1: list[torch.Tensor], feats_t2: list[torch.Tensor]) -> torch.Tensor:
+        fused_list = [self.per_level[i](feats_t1[i], feats_t2[i]) for i in range(self.num_scales - 1)]
+        fused_list.append(self.top_block(feats_t1[-1], feats_t2[-1]))
+        target_hw = feats_t1[0].shape[2:]
+        fused_resized = [self._upsample_to(f, target_hw) if f.shape[2:] != target_hw else f for f in fused_list]
+        return self.concat_refine(torch.cat(fused_resized, dim=1))
+
+
+class SharedSpatialMambaEncoder(nn.Module):
+    """Weight-sharing Spatial-Mamba encoder with Chessboard Shuffle across stages."""
+
+    def __init__(self, dims, out_indices, drop_path_rate=0.1):
+        super().__init__()
+        self.base = Backbone_SpatialMamba(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        self.out_indices = out_indices
+        self.temb_t1 = nn.Parameter(torch.zeros(1, 1, 1, 1))
+        self.temb_t2 = nn.Parameter(torch.zeros(1, 1, 1, 1))
+        patch_state_fusion_to_mcasf(self.base)
+
+    def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
+        x1 = self.base.patch_embed(img_t1)
+        x2 = self.base.patch_embed(img_t2)
+        outs1, outs2 = [], []
+        x1_cur, x2_cur = x1, x2
+        for i, layer in enumerate(self.base.layers):
+            if i == 0:
+                x1_cur = x1_cur + self.temb_t1
+                x2_cur = x2_cur + self.temb_t2
+
+            b, h, w, c = x1_cur.shape
+            x_pair = torch.stack([x1_cur, x2_cur], dim=3)
+            x_int = to_snake(x_pair.reshape(b, h, w * 2, c))
+            o_int, _ = layer(x_int)
+            o_int = to_snake(o_int)
+            o_pair = o_int.reshape(b, h, w, 2, c)
+            o1 = o_pair[:, :, :, 0, :]
+            o2 = o_pair[:, :, :, 1, :]
+
+            if getattr(layer, "downsample", None) is not None:
+                x1_cur = layer.downsample(o1)
+                x2_cur = layer.downsample(o2)
+            else:
+                x1_cur, x2_cur = o1, o2
+
+            if i in self.out_indices:
+                norm_layer = getattr(self.base, f"outnorm{i}")
+                out1 = norm_layer(o1)
+                out2 = norm_layer(o2)
+                if not self.base.channel_first:
+                    out1 = out1.permute(0, 3, 1, 2).contiguous()
+                    out2 = out2.permute(0, 3, 1, 2).contiguous()
+                outs1.append(out1)
+                outs2.append(out2)
+        return outs1, outs2
+
+
+class DualSpatialMambaEncoder(nn.Module):
+    """Independent Spatial-Mamba encoders for heterogeneous optical-SAR inputs."""
+
+    def __init__(self, dims, out_indices, drop_path_rate=0.1):
+        super().__init__()
+        self.base1 = Backbone_SpatialMamba(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        self.base2 = Backbone_SpatialMamba(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        self.out_indices = out_indices
+        patch_state_fusion_to_mcasf(self.base1)
+        patch_state_fusion_to_mcasf(self.base2)
+
+    @staticmethod
+    def _forward_single(base_model: nn.Module, img: torch.Tensor):
+        x = base_model.patch_embed(img)
+        outs = []
+        x_cur = x
+        for i, layer in enumerate(base_model.layers):
+            o, _ = layer(x_cur)
+            if getattr(layer, "downsample", None) is not None:
+                x_cur = layer.downsample(o)
+            else:
+                x_cur = o
+            if i in base_model.out_indices:
+                norm_layer = getattr(base_model, f"outnorm{i}")
+                out = norm_layer(o)
+                if not base_model.channel_first:
+                    out = out.permute(0, 3, 1, 2).contiguous()
+                outs.append(out)
+        return outs
+
+    def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
+        return self._forward_single(self.base1, img_t1), self._forward_single(self.base2, img_t2)
+
+
+def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None = None) -> None:
+    possible_paths = []
+    if pretrained_path:
+        possible_paths.append(pretrained_path)
+    possible_paths.extend(
+        [
+            str(DEFAULT_PRETRAINED),
+            os.path.join(os.getcwd(), "models/spatial_mamba/pretrained", DEFAULT_PRETRAINED.name),
+        ]
+    )
+
+    ckpt_path = next((p for p in possible_paths if p and os.path.exists(p)), None)
+    if ckpt_path is None:
+        raise FileNotFoundError("Spatial-Mamba pretrained weights file not found")
+
+    checkpoint = _torch_load_ignoring_mm(ckpt_path)
+    if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+        state_dict = checkpoint["state_dict"]
+    elif isinstance(checkpoint, dict):
+        state_dict = checkpoint
+    else:
+        raise ValueError(f"Unexpected checkpoint format: {type(checkpoint)}")
+
+    targets = [encoder.base] if hasattr(encoder, "base") else [encoder.base1, encoder.base2]
+    any_loaded = False
+    for idx, target in enumerate(targets):
+        model_keys = set(target.state_dict().keys())
+        loaded = False
+        for pattern in ("backbone.", "model.backbone.", ""):
+            try:
+                if pattern:
+                    backbone_state = {
+                        k.replace(pattern, ""): v
+                        for k, v in state_dict.items()
+                        if k.startswith(pattern) and "backbone" in k
+                    }
+                else:
+                    backbone_state = {k: v for k, v in state_dict.items() if k in model_keys}
+                if backbone_state:
+                    missing, unexpected = target.load_state_dict(backbone_state, strict=False)
+                    loaded_keys = len(backbone_state) - len(missing)
+                    if loaded_keys > 0:
+                        tag = "base" if len(targets) == 1 else f"base{idx + 1}"
+                        print(
+                            f"[ChessMamba] {tag} weights loaded from {ckpt_path} "
+                            f"(loaded={loaded_keys}, missing={len(missing)}, unexpected={len(unexpected)})"
+                        )
+                        loaded = True
+                        any_loaded = True
+                        break
+            except Exception:
+                continue
+        if not loaded:
+            warnings.warn(f"Could not load backbone weights for target {idx}")
+    if not any_loaded:
+        warnings.warn("Could not load any backbone weights from pretrained file")
+
+
+class _ChessMambaBase(nn.Module):
+    def __init__(
+        self,
+        dims=(64, 128, 256, 512),
+        out_indices=(0, 1, 2, 3),
+        decoder_out_channels=256,
+        d_state=1,
+        heterogeneous=False,
+        drop_path_rate=0.1,
+        pretrained=True,
+        pretrained_path=None,
+    ):
+        super().__init__()
+        if isinstance(dims, list):
+            dims = tuple(dims)
+        if isinstance(out_indices, list):
+            out_indices = tuple(out_indices)
+        self.dims = dims
+        self.heterogeneous = bool(heterogeneous)
+        if self.heterogeneous:
+            self.encoder = DualSpatialMambaEncoder(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        else:
+            self.encoder = SharedSpatialMambaEncoder(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        self.decoder = ChessMambaDecoder(dims=dims, fpn_channels=decoder_out_channels, d_state=d_state)
+        if pretrained:
+            try:
+                load_spatial_mamba_weights(self.encoder, pretrained_path)
+            except Exception as exc:
+                warnings.warn(f"Backbone pretrained weights not loaded: {exc}")
+
+
+class ChessMambaBCD(_ChessMambaBase):
+    """Binary change detection variant."""
+
+    def __init__(self, num_classes: int = 2, **kwargs):
+        kwargs.setdefault("heterogeneous", False)
+        super().__init__(**kwargs)
+        self.num_classes = int(num_classes)
+        self.change_head = nn.Sequential(
+            nn.Conv2d(self.decoder.fpn_channels, 64, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 1, kernel_size=1),
+        )
+
+    def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
+        input_hw = img_t1.shape[-2:]
+        feats_t1, feats_t2 = self.encoder(img_t1, img_t2)
+        change_feat = self.decoder(feats_t1, feats_t2)
+        change_logits = self.change_head(change_feat)
+        return F.interpolate(change_logits, size=input_hw, mode="bilinear", align_corners=False)
+
+
+class ChessMambaSCD(_ChessMambaBase):
+    """Semantic change detection variant with shared semantic heads."""
+
+    def __init__(self, num_classes: int = 7, **kwargs):
+        kwargs.setdefault("heterogeneous", False)
+        super().__init__(**kwargs)
+        self.num_classes = int(num_classes)
+        self.semantic_head = nn.Conv2d(self.dims[-1], self.num_classes, kernel_size=1)
+        self.change_head = nn.Sequential(
+            nn.Conv2d(self.decoder.fpn_channels, 64, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 1, kernel_size=1),
+        )
+
+    def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
+        input_hw = img_t1.shape[-2:]
+        feats_t1, feats_t2 = self.encoder(img_t1, img_t2)
+        change_feat = self.decoder(feats_t1, feats_t2)
+        sem_t1 = F.interpolate(self.semantic_head(feats_t1[-1]), size=input_hw, mode="bilinear", align_corners=False)
+        sem_t2 = F.interpolate(self.semantic_head(feats_t2[-1]), size=input_hw, mode="bilinear", align_corners=False)
+        change_logits = F.interpolate(self.change_head(change_feat), size=input_hw, mode="bilinear", align_corners=False)
+        return sem_t1, sem_t2, change_logits
+
+
+class ChessMambaMCD(_ChessMambaBase):
+    """Multiclass / building-damage change detection variant."""
+
+    def __init__(self, num_classes: int = 4, **kwargs):
+        kwargs.setdefault("heterogeneous", True)
+        super().__init__(**kwargs)
+        self.num_classes = int(num_classes)
+        self.change_head = nn.Sequential(
+            nn.Conv2d(self.decoder.fpn_channels, 128, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(128),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(128, self.num_classes, kernel_size=1),
+        )
+
+    def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
+        input_hw = img_t1.shape[-2:]
+        feats_t1, feats_t2 = self.encoder(img_t1, img_t2)
+        change_feat = self.decoder(feats_t1, feats_t2)
+        change_logits = self.change_head(change_feat)
+        return F.interpolate(change_logits, size=input_hw, mode="bilinear", align_corners=False)
+
+
+def build_model(task: str, **kwargs):
+    task = task.lower()
+    if task in {"bcd", "binary"}:
+        return ChessMambaBCD(**kwargs)
+    if task in {"scd", "semantic"}:
+        return ChessMambaSCD(**kwargs)
+    if task in {"mcd", "multiclass", "bda"}:
+        return ChessMambaMCD(**kwargs)
+    raise ValueError(f"Unknown task '{task}'")

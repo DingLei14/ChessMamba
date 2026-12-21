@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+outputs/
+checkpoints/
+*.log
+
+# GitHub rejects files larger than 100 MB. Keep the ADE20K checkpoint locally.
+models/spatial_mamba/pretrained/*.pth
