@@ -1,30 +1,84 @@
 # ChessMamba
 
-**ChessMamba: Structure-Aware Interleaving of State Spaces for Change Detection in Remote Sensing Images**
+<p align="center">
+  <b>ChessMamba: Structure-Aware Interleaving of State Spaces for Change Detection in Remote Sensing Images</b>
+</p>
 
-Lei Ding, Tong Liu, Xuanguang Liu, Xiangyun Liu, Haitao Guo, Yuxin Hu
+<p align="center">
+  Lei Ding, Tong Liu, Xuanguang Liu, Xiangyun Liu, Haitao Guo, Yuxin Hu
+</p>
 
-This repository is the reference implementation of ChessMamba. The model couples a Spatial-Mamba encoder with a lightweight cross-source decoder for binary change detection (BCD), semantic change detection (SCD), and multimodal multiclass change detection (MCD).
+<p align="center">
+  Reference implementation for binary, semantic, and multimodal multiclass change detection.
+</p>
 
-The accompanying paper is [`ChessMamba_ISPRS_Revised.pdf`](ChessMamba_ISPRS_Revised.pdf).
+ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decoder. Homogeneous optical pairs share one encoder; heterogeneous optical-SAR pairs use two unshared encoders. The same training and evaluation protocol covers LEVIR-CD, SECOND, BRIGHT, and Delta-SN6.
+
+<p align="center">
+  <img src="assets/fig1_overview.png" alt="Overview of ChessMamba" width="920"/>
+</p>
+
+<p align="center">
+  <i>Figure 1. Overview of ChessMamba. ChessMamba blocks perform cross-temporal interaction inside state-space propagation.</i>
+</p>
 
 ## Highlights
 
-- **Chessboard Shuffle** interleaves bi-temporal tokens and applies snake scanning so cross-phase neighbors sit at sequence distance one.
+- **Chessboard Shuffle** interleaves bi-temporal tokens and applies snake scanning, so cross-phase neighbors sit at sequence distance one.
 - **MCA-SSM / MCA-SF** refine the emitted state with mono-context dilated fusion at rates `{1, 2, 4}`.
-- A shared Spatial-Mamba encoder is used for homogeneous optical pairs (BCD, SCD). Heterogeneous optical-SAR pairs (BRIGHT, Delta-SN6) use two unshared encoders.
-- Task heads cover LEVIR-CD, SECOND, BRIGHT, and Delta-SN6 under one training and evaluation protocol.
+- Shared Spatial-Mamba weights are used for BCD and SCD. BRIGHT and Delta-SN6 use unshared dual encoders.
+- Task heads cover LEVIR-CD, SECOND, BRIGHT, and Delta-SN6 under one protocol.
+
+<p align="center">
+  <img src="assets/fig2_chessmamba_block.png" alt="ChessMamba block" width="900"/>
+</p>
+
+<p align="center">
+  <i>Figure 2. Computation inside one ChessMamba block: chessboard interleaving followed by a row-wise snake scan.</i>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="42%">
+      <img src="assets/fig3_mono_context.png" alt="Mono-context aggregation" width="360"/>
+      <br/>
+      <i>Figure 3. MCA-SF aggregates mono-context with dilated kernels at rates 1, 2, and 4.</i>
+    </td>
+    <td align="center" width="58%">
+      <img src="assets/fig4_task_variants.png" alt="Task-specific ChessMamba variants" width="460"/>
+      <br/>
+      <i>Figure 4. BCD, SCD, and MCD variants of ChessMamba.</i>
+    </td>
+  </tr>
+</table>
 
 ## Results
 
 Numbers below are the paper results on the official test splits.
 
-| Dataset | Task | Metrics |
-| --- | --- | --- |
-| LEVIR-CD | BCD | IoU 85.20 / F1 92.01 / OA 99.20 |
-| SECOND | SCD | OA 90.08 / mIoU 73.62 / SeK 24.80 / Fscd 65.32 |
-| BRIGHT | MCD | mIoU 68.40 / F_clf 71.42 / F_loc 90.92 / OA 96.39 |
-| Delta-SN6 | MCD | mIoU 93.40 / F_clf 95.96 / F_loc 96.37 / OA 99.68 |
+### LEVIR-CD (BCD)
+
+| Method | OA | Precision | Recall | F<sub>1</sub> | IoU |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| ChessMamba | 99.20 | 93.37 | 90.68 | 92.01 | **85.20** |
+
+### SECOND (SCD)
+
+| Method | OA | mIoU | SeK | F<sub>scd</sub> |
+| :--- | ---: | ---: | ---: | ---: |
+| ChessMamba | **90.08** | 73.62 | **24.80** | **65.32** |
+
+### BRIGHT (MCD / BDA)
+
+| Method | OA | mIoU | F<sub>1</sub><sup>clf</sup> | F<sub>1</sub><sup>loc</sup> |
+| :--- | ---: | ---: | ---: | ---: |
+| ChessMamba | 96.39 | **68.40** | **71.42** | 90.92 |
+
+### Delta-SN6 (MCD)
+
+| Method | OA | mIoU | F<sub>1</sub><sup>clf</sup> | F<sub>1</sub><sup>loc</sup> |
+| :--- | ---: | ---: | ---: | ---: |
+| ChessMamba | 99.68 | **93.40** | **95.96** | 96.37 |
 
 ## Installation
 
@@ -37,19 +91,43 @@ pip install -r requirements.txt
 bash scripts/build_kernels.sh
 ```
 
-`scripts/build_kernels.sh` compiles `selective_scan_cuda_oflex_rh`. The compile is memory-heavy; `MAX_JOBS=1` is the default. The optional `dwconv2d` kernel is used when available; otherwise MCA-SF falls back to grouped convolution. Runtime inference and training require a CUDA GPU.
+`scripts/build_kernels.sh` compiles `selective_scan_cuda_oflex_rh`. The compile is memory-heavy; `MAX_JOBS=1` is the default. The optional `dwconv2d` kernel is used when available; otherwise MCA-SF falls back to grouped convolution.
 
-Download the ADE20K Spatial-Mamba tiny checkpoint from the [Spatial-Mamba](https://github.com/EdwardChasel/Spatial-Mamba) release table and place it at:
+## Pretrained weights
+
+Training starts from the ADE20K Spatial-Mamba tiny checkpoint:
 
 ```text
 models/spatial_mamba/pretrained/upernet_spatialmamba_4xb4-160k_ade20k-512x512_tiny_iter_144000.pth
 ```
 
-The checkpoint is about 671 MB, so it is not stored in this GitHub repository.
+The file is about 671 MB and is hosted on the GitHub Release, not in the Git tree.
+
+This repository is private, so download the asset with GitHub authentication:
+
+```bash
+gh release download v1.0 \
+  --repo DingLei14/ChessMamba \
+  --pattern "*.pth" \
+  --dir models/spatial_mamba/pretrained
+```
+
+Release page: [ChessMamba v1.0](https://github.com/DingLei14/ChessMamba/releases/tag/v1.0)
+
+The same checkpoint is also published by [Spatial-Mamba](https://github.com/EdwardChasel/Spatial-Mamba): [Google Drive](https://drive.google.com/file/d/1ngRweMh6vLjfZ43fb_o_ZyHs6psxb6Ix/view?usp=drive_link).
+
+If training starts without these weights, ChessMamba prints the download address and asks for confirmation before continuing with random initialization.
 
 ## Datasets
 
-Set `--data-root` to the dataset directory. The loaders expect the following layouts.
+Set `--data-root` to the dataset directory.
+
+| Dataset | Task | Sensors | Layout |
+| :--- | :--- | :--- | :--- |
+| LEVIR-CD | BCD | optical | `train\|val\|test/{A,B,label}` |
+| SECOND | SCD | optical | `train\|val\|test/{im1,im2,label1,label2}` |
+| BRIGHT | MCD | optical + SAR | `pre-event/`, `post-event/`, `target/`, `splitname/standard_ML/` |
+| Delta-SN6 | MCD | optical + SAR | `train\|val\|test/{opt,sar,label}` |
 
 **LEVIR-CD**
 
@@ -94,11 +172,19 @@ Delta-SN6/
     label/
 ```
 
-Delta-SN6 labels are index maps with classes `BG, AB, AR, AW, DB, DR, DW`.
+Delta-SN6 labels are index maps with classes `BG`, `AB`, `AR`, `AW`, `DB`, `DR`, and `DW`.
 
 ## Training
 
-All configs follow the paper protocol: 50 epochs, batch size 6, AdamW (`lr=5e-4`, `weight_decay=5e-4`), polynomial decay `(1 - t/T)^1.5`, 512 crops, and eight dihedral transforms. The checkpoint with the best validation IoU (BCD) or mIoU (SCD/MCD) is kept. Validation for model selection does not use test-time augmentation.
+| Item | Setting |
+| :--- | :--- |
+| Epochs | 50 |
+| Batch size | 6 |
+| Optimizer | AdamW, lr = 5 × 10<sup>−4</sup>, weight decay = 5 × 10<sup>−4</sup> |
+| Schedule | polynomial decay (1 − t / T)<sup>1.5</sup> |
+| Crop | 512 |
+| Augmentation | eight dihedral transforms |
+| Model selection | best validation IoU (BCD) or mIoU (SCD / MCD), without TTA |
 
 ```bash
 python train.py --config configs/levir_bcd.yaml --data-root /path/to/LEVIR-CD
@@ -106,6 +192,8 @@ python train.py --config configs/second_scd.yaml --data-root /path/to/SECOND
 python train.py --config configs/bright_mcd.yaml --data-root /path/to/BRIGHT
 python train.py --config configs/delta_sn6_mcd.yaml --data-root /path/to/Delta-SN6
 ```
+
+Use `--allow-no-pretrain` only when you intentionally want to train without the Spatial-Mamba initialization.
 
 Checkpoints are written to `outputs/<experiment>/best.pth`.
 
@@ -126,13 +214,15 @@ SECOND images are already 512 and are evaluated without tiling. Use `--no-tta` t
 
 ```text
 ChessMamba/
-  configs/                 # paper-protocol experiment configs
-  datasets/                # LEVIR-CD, SECOND, BRIGHT, Delta-SN6 loaders
+  assets/                    # figures cropped from the paper
+  configs/                   # paper-protocol experiment configs
+  datasets/                  # LEVIR-CD, SECOND, BRIGHT, Delta-SN6 loaders
   models/
-    chessmamba.py          # Chessboard Shuffle, MCA-SSM, decoder, task heads
+    chessmamba.py            # Chessboard Shuffle, MCA-SSM, decoder, task heads
+    pretrained.py            # Spatial-Mamba checkpoint lookup
     dysample.py
-    spatial_mamba/         # Spatial-Mamba encoder, kernels, ADE20K weights
-  utils/                   # losses, metrics, sliding-window evaluation
+    spatial_mamba/           # Spatial-Mamba encoder and kernels
+  utils/                     # losses, metrics, sliding-window evaluation
   scripts/build_kernels.sh
   train.py
   test.py

@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 
 import torch
 import torch.nn.functional as F
@@ -20,6 +21,11 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--device", default=None)
     parser.add_argument("--num-workers", type=int, default=None)
+    parser.add_argument(
+        "--allow-no-pretrain",
+        action="store_true",
+        help="continue training without Spatial-Mamba pretrained weights",
+    )
     return parser.parse_args()
 
 
@@ -54,6 +60,41 @@ def build_loaders(cfg):
     return train_loader, val_loader
 
 
+def confirm_missing_pretrained(allow_no_pretrain=False, pretrained_path=None, reason=None):
+    from models.pretrained import (
+        DEFAULT_PRETRAINED,
+        PRETRAINED_MIRROR,
+        PRETRAINED_PAGE,
+        PRETRAINED_URL,
+    )
+
+    print("[ChessMamba] Spatial-Mamba pretrained weights were not loaded.")
+    if reason:
+        print(f"Reason: {reason}")
+    print(f"Download: {PRETRAINED_URL}")
+    print(f"Release page: {PRETRAINED_PAGE}")
+    print(f"Mirror: {PRETRAINED_MIRROR}")
+    print("Private repo download:")
+    print(
+        "  gh release download v1.0 --repo DingLei14/ChessMamba "
+        '--pattern "*.pth" --dir models/spatial_mamba/pretrained'
+    )
+    print(f"Place the file at: {DEFAULT_PRETRAINED}")
+    if pretrained_path:
+        print(f"Configured pretrained_path: {pretrained_path}")
+    if allow_no_pretrain:
+        print("Continuing without pretrained weights because --allow-no-pretrain was set.")
+        return
+    if not sys.stdin.isatty():
+        raise SystemExit(
+            "Pretrained weights are missing. Re-run in a terminal to confirm, "
+            "or pass --allow-no-pretrain to continue without them."
+        )
+    answer = input("Continue training without pretrained weights? [y/N]: ").strip().lower()
+    if answer not in {"y", "yes"}:
+        raise SystemExit("Training stopped. Load the pretrained weights and try again.")
+
+
 def scd_loss(outputs, batch, sim_loss):
     sem_t1, sem_t2, change_logits = outputs
     loss_bce = F.binary_cross_entropy_with_logits(change_logits, batch["label"].float().unsqueeze(1))
@@ -81,6 +122,18 @@ def main():
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     save_dir = ensure_dir(cfg["save_dir"])
 
+    from models.pretrained import resolve_pretrained_path
+
+    want_pretrained = bool(cfg.get("pretrained", True))
+    pretrained_path = cfg.get("pretrained_path")
+    if want_pretrained and resolve_pretrained_path(pretrained_path) is None:
+        confirm_missing_pretrained(
+            allow_no_pretrain=args.allow_no_pretrain,
+            pretrained_path=pretrained_path,
+            reason="checkpoint file not found",
+        )
+        want_pretrained = False
+
     from models import build_model
 
     model = build_model(
@@ -88,9 +141,15 @@ def main():
         num_classes=cfg["num_classes"],
         heterogeneous=cfg.get("heterogeneous", False),
         drop_path_rate=cfg.get("drop_path_rate", 0.1),
-        pretrained=cfg.get("pretrained", True),
-        pretrained_path=cfg.get("pretrained_path"),
+        pretrained=want_pretrained,
+        pretrained_path=pretrained_path,
     ).to(device)
+    if want_pretrained and not getattr(model, "pretrained_loaded", False):
+        confirm_missing_pretrained(
+            allow_no_pretrain=args.allow_no_pretrain,
+            pretrained_path=pretrained_path,
+            reason="checkpoint file was found, but backbone weights could not be loaded",
+        )
 
     train_loader, val_loader = build_loaders(cfg)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"], betas=(0.9, 0.999))

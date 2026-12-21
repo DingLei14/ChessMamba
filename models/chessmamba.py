@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import pickle
 import sys
 import warnings
@@ -13,6 +12,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .dysample import DySample
+from .pretrained import resolve_pretrained_path
 
 _SPATIAL_ROOT = Path(__file__).resolve().parent / "spatial_mamba"
 _DWCONV_ROOT = _SPATIAL_ROOT / "kernels" / "dwconv2d"
@@ -28,11 +28,6 @@ try:
     from Dwconv.dwconv_layer import DepthwiseFunction
 except Exception:
     DepthwiseFunction = None
-
-
-DEFAULT_PRETRAINED = (
-    _SPATIAL_ROOT / "pretrained" / "upernet_spatialmamba_4xb4-160k_ade20k-512x512_tiny_iter_144000.pth"
-)
 
 
 class _MmMeta(type):
@@ -383,18 +378,8 @@ class DualSpatialMambaEncoder(nn.Module):
         return self._forward_single(self.base1, img_t1), self._forward_single(self.base2, img_t2)
 
 
-def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None = None) -> None:
-    possible_paths = []
-    if pretrained_path:
-        possible_paths.append(pretrained_path)
-    possible_paths.extend(
-        [
-            str(DEFAULT_PRETRAINED),
-            os.path.join(os.getcwd(), "models/spatial_mamba/pretrained", DEFAULT_PRETRAINED.name),
-        ]
-    )
-
-    ckpt_path = next((p for p in possible_paths if p and os.path.exists(p)), None)
+def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None = None) -> bool:
+    ckpt_path = resolve_pretrained_path(pretrained_path)
     if ckpt_path is None:
         raise FileNotFoundError("Spatial-Mamba pretrained weights file not found")
 
@@ -439,6 +424,7 @@ def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None =
             warnings.warn(f"Could not load backbone weights for target {idx}")
     if not any_loaded:
         warnings.warn("Could not load any backbone weights from pretrained file")
+    return any_loaded
 
 
 class _ChessMambaBase(nn.Module):
@@ -465,11 +451,13 @@ class _ChessMambaBase(nn.Module):
         else:
             self.encoder = SharedSpatialMambaEncoder(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
         self.decoder = ChessMambaDecoder(dims=dims, fpn_channels=decoder_out_channels, d_state=d_state)
+        self.pretrained_loaded = False
         if pretrained:
             try:
-                load_spatial_mamba_weights(self.encoder, pretrained_path)
+                self.pretrained_loaded = bool(load_spatial_mamba_weights(self.encoder, pretrained_path))
             except Exception as exc:
                 warnings.warn(f"Backbone pretrained weights not loaded: {exc}")
+                self.pretrained_loaded = False
 
 
 class ChessMambaBCD(_ChessMambaBase):

@@ -10,3 +10,7 @@ checkpoints/
 
 # GitHub rejects files larger than 100 MB. Keep the ADE20K checkpoint locally.
 models/spatial_mamba/pretrained/*.pth
+
+# The paper PDF is not distributed with the repository.
+ChessMamba_ISPRS_Revised.pdf
+*.pdf
