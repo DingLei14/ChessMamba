@@ -116,8 +116,6 @@ Release page: [ChessMamba v1.0](https://github.com/DingLei14/ChessMamba/releases
 
 The same checkpoint is also published by [Spatial-Mamba](https://github.com/EdwardChasel/Spatial-Mamba): [Google Drive](https://drive.google.com/file/d/1ngRweMh6vLjfZ43fb_o_ZyHs6psxb6Ix/view?usp=drive_link).
 
-If training starts without these weights, ChessMamba prints the download address and asks for confirmation before continuing with random initialization.
-
 ## Datasets
 
 Set `--data-root` to the dataset directory.
@@ -228,13 +226,48 @@ ChessMamba/
   test.py
 ```
 
+## Related SCD work
+
+ChessMamba continues a line of semantic change detection models from the same group:
+
+| Model | Idea | Code |
+| :--- | :--- | :--- |
+| [Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) | Bi-temporal semantic reasoning with Siamese and cross-temporal reasoning blocks, plus a semantic consistency loss. | [DingLei14/Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) |
+| [SCanNet](https://github.com/DingLei14/SCanNet) | Joint spatio-temporal modeling of `from-to` semantic transitions with SCanFormer and temporal consistency constraints. | [DingLei14/SCanNet](https://github.com/DingLei14/SCanNet) |
+
 ## Citation
+
+If you use ChessMamba, please cite:
 
 ```bibtex
 @article{ding2026chessmamba,
   title   = {ChessMamba: Structure-Aware Interleaving of State Spaces for Change Detection in Remote Sensing Images},
   author  = {Ding, Lei and Liu, Tong and Liu, Xuanguang and Liu, Xiangyun and Guo, Haitao and Hu, Yuxin},
   journal = {ISPRS Journal of Photogrammetry and Remote Sensing}
+}
+```
+
+If you use the related SCD models, please cite:
+
+```bibtex
+@article{ding2022bisrnet,
+  title   = {Bi-Temporal Semantic Reasoning for the Semantic Change Detection in {HR} Remote Sensing Images},
+  author  = {Ding, Lei and Guo, Haitao and Liu, Sicong and Mou, Lichao and Zhang, Jing and Bruzzone, Lorenzo},
+  journal = {IEEE Transactions on Geoscience and Remote Sensing},
+  volume  = {60},
+  pages   = {1--14},
+  year    = {2022},
+  doi     = {10.1109/TGRS.2022.3154390}
+}
+
+@article{ding2024scannet,
+  title   = {Joint Spatio-Temporal Modeling for Semantic Change Detection in Remote Sensing Images},
+  author  = {Ding, Lei and Zhang, Jing and Guo, Haitao and Zhang, Kai and Liu, Bing and Bruzzone, Lorenzo},
+  journal = {IEEE Transactions on Geoscience and Remote Sensing},
+  volume  = {62},
+  pages   = {1--14},
+  year    = {2024},
+  doi     = {10.1109/TGRS.2024.3362795}
 }
 ```
 
