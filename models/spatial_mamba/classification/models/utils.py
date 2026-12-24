@@ -7,15 +7,6 @@ except ImportError:
     from timm.layers import to_2tuple
 import selective_scan_cuda_oflex_rh
 
-def print_jit_input_names(inputs):
-    print("input params: ", end=" ", flush=True)
-    try: 
-        for i in range(10):
-            print(inputs[i].debugName(), end=" ", flush=True)
-    except Exception as e:
-        pass
-    print("", flush=True)
-
 def flops_selective_scan_fn(B=1, L=256, D=768, N=16, with_C = True, with_D=True, with_Z=False, with_complex=False,):
     """
     u: r(B D L)
@@ -43,14 +34,12 @@ def flops_selective_scan_fn(B=1, L=256, D=768, N=16, with_C = True, with_D=True,
     return flops
 
 def selective_scan_flop_jit(inputs, outputs, flops_fn=flops_selective_scan_fn):
-    # print_jit_input_names(inputs)
     B, D, L = inputs[0].type().sizes()
     N = inputs[2].type().sizes()[1]
     flops = flops_fn(B=B, L=L, D=D, N=N, with_C=True, with_D=True, with_Z=False)
     return flops
 
 def selective_scan_state_flop_jit(inputs, outputs, flops_fn=flops_selective_scan_fn):
-    # print_jit_input_names(inputs)
     B, D, L = inputs[0].type().sizes()
     N = inputs[2].type().sizes()[1]
     assert N == 1

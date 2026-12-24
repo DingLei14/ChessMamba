@@ -42,9 +42,6 @@ MODES = ["oflexrh"]
 def get_ext():
     cc_flag = []
 
-    print("\n\ntorch.__version__  = {}\n\n".format(torch.__version__))
-    print("\n\nCUDA_HOME = {}\n\n".format(CUDA_HOME))
-
     # Check, if CUDA11 is installed for compute capability 8.0
     if CUDA_HOME is not None:
         _, bare_metal_version = get_cuda_bare_metal_version(CUDA_HOME)

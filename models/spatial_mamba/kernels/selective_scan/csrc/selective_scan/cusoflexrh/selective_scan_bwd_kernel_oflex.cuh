@@ -303,7 +303,6 @@ void selective_scan_bwd_launch(SSMParamsBwd &params, cudaStream_t stream) {
         BOOL_SWITCH(params.delta_softplus, kDeltaSoftplus, [&] {
             using Ktraits = Selective_Scan_bwd_kernel_traits<kNThreads, kNItems, kIsEvenLen, kDeltaSoftplus, input_t, weight_t, output_t>;
             constexpr int kSmemSize = Ktraits::kSmemSize + Ktraits::MaxDState * sizeof(typename Ktraits::scan_t) + (kNThreads + 4 * Ktraits::MaxDState) * sizeof(typename Ktraits::weight_t);
-            // printf("smem_size = %d\n", kSmemSize);
             dim3 grid(params.batch, params.dim);
             auto kernel = &selective_scan_bwd_kernel<Ktraits>;
             if (kSmemSize >= 48 * 1024) {

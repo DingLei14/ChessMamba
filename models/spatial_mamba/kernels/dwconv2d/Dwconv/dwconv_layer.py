@@ -49,21 +49,3 @@ class DwConv2d(nn.Module):
     def forward(self, x):
         y = DepthwiseFunction.apply(x, self.weight, self.bias, self.padding_h, self.padding_w, self.is_bias)
         return y
-    
-
-
-
-
-if __name__=='__main__':
-    # layer = nn.Sequential(
-    #     *[DwConv2d(384, 13, padding=13//2) for _ in range(24)]
-    # ).cuda()
-    layer = DwConv2d(384, (13,13), padding=(13//2,13//2)).cuda()
-    input = torch.rand((8, 384, 64, 64)).cuda()
-    y = layer(input)
-    # y.sum().backward()
-    print(y.shape)
-    from copy import deepcopy
-    model = deepcopy(layer)
-    y = model(input)
-    print(y.shape)

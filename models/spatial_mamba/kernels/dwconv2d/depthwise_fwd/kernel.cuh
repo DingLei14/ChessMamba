@@ -109,16 +109,8 @@ __device__ __forceinline__ void Global2SharedMem<ThreadConfig_, TileCount_>::cop
 	        int tmpw = src_w_idx;
 	        if(tmpw>=bound_w){tmpw=bound_w-1;}
 	        if(tmpw<0){tmpw=0;};
-    	        // printf("src_h_idx:%d, tmph:%d, src_w_idx:%d, tmpw:%d, val:%f\n", src_h_idx, tmph, src_w_idx, tmpw, g_ptr[tmph*stride+tmpw]);
                 val = g_ptr[tmph * stride + tmpw];
-	    } // */
-
-	    /*
-            if (src_h_idx >= 0 && src_h_idx < bound_h && src_w_idx >= 0 &&
-                src_w_idx < bound_w) {
-                val = g_ptr[src_h_idx * stride + src_w_idx];
-		printf("src_h_idx:%d, src_w_idx:%d, val:%f\n", src_h_idx, src_w_idx, val);
-            } // */
+	    }
 
             *(sh_ptr_as_copy_t(smem_h_idx, smem_w_idx)) = val;
         }

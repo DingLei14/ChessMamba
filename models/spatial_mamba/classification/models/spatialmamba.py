@@ -576,11 +576,9 @@ class Backbone_SpatialMamba(SpatialMamba):
 
         try:
             _ckpt = torch.load(open(ckpt, "rb"), map_location=torch.device("cpu"))
-            print(f"Successfully load ckpt {ckpt}")
-            incompatibleKeys = self.load_state_dict(_ckpt[key], strict=False)
-            print(incompatibleKeys)        
-        except Exception as e:
-            print(f"Failed loading checkpoint form {ckpt}: {e}")
+            self.load_state_dict(_ckpt[key], strict=False)
+        except Exception:
+            return
 
     def forward(self, x):
         x = self.patch_embed(x)

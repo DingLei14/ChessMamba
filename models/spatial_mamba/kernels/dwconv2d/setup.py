@@ -12,6 +12,3 @@ setup(
     cmdclass={'build_ext': cpp_extension.BuildExtension},
     packages=['Dwconv']
 )
-
-# CUDAExtension
-# CppExtension
