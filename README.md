@@ -103,7 +103,7 @@ models/spatial_mamba/pretrained/upernet_spatialmamba_4xb4-160k_ade20k-512x512_ti
 
 The file is about 671 MB and is hosted on the GitHub Release, not in the Git tree.
 
-This repository is private, so download the asset with GitHub authentication:
+Download the asset from the release page:
 
 ```bash
 gh release download v1.0 \

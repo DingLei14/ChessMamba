@@ -74,7 +74,7 @@ def confirm_missing_pretrained(allow_no_pretrain=False, pretrained_path=None, re
     print(f"Download: {PRETRAINED_URL}")
     print(f"Release page: {PRETRAINED_PAGE}")
     print(f"Mirror: {PRETRAINED_MIRROR}")
-    print("Private repo download:")
+    print("Release download:")
     print(
         "  gh release download v1.0 --repo DingLei14/ChessMamba "
         '--pattern "*.pth" --dir models/spatial_mamba/pretrained'
