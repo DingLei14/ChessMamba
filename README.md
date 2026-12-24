@@ -240,10 +240,11 @@ ChessMamba continues a line of semantic change detection models from the same gr
 If you use ChessMamba, please cite:
 
 ```bibtex
-@article{ding2026chessmamba,
+@article{ding2027chessmamba,
   title   = {ChessMamba: Structure-Aware Interleaving of State Spaces for Change Detection in Remote Sensing Images},
   author  = {Ding, Lei and Liu, Tong and Liu, Xuanguang and Liu, Xiangyun and Guo, Haitao and Hu, Yuxin},
-  journal = {ISPRS Journal of Photogrammetry and Remote Sensing}
+  journal = {ISPRS Journal of Photogrammetry and Remote Sensing},
+  year    = {2027}
 }
 ```
 
