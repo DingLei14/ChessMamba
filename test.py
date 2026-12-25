@@ -37,11 +37,12 @@ def main():
         num_classes=cfg["num_classes"],
         heterogeneous=cfg.get("heterogeneous", False),
         drop_path_rate=cfg.get("drop_path_rate", 0.1),
+        depths=cfg.get("depths", (2, 4, 8, 4)),
         pretrained=False,
     ).to(device)
     ckpt = torch.load(args.checkpoint, map_location="cpu")
     state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
-    model.load_state_dict(state, strict=False)
+    model.load_state_dict(state, strict=True)
 
     dataset = build_dataset(cfg["dataset"], cfg["data_root"], args.split, crop_size=cfg["crop_size"], training=False)
     loader = DataLoader(

@@ -12,6 +12,7 @@ lr: 0.0005
 weight_decay: 0.0005
 poly_power: 1.5
 drop_path_rate: 0.1
+depths: [2, 4, 8, 4]
 select_metric: miou
 tta: true
 num_workers: 4

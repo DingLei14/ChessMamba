@@ -29,6 +29,10 @@ try:
 except Exception:
     DepthwiseFunction = None
 
+# ADE20K Spatial-Mamba tiny uses depths [2, 4, 8, 4]. SpatialMamba defaults to [2, 2, 9, 2].
+TINY_DEPTHS = (2, 4, 8, 4)
+TINY_DIMS = (64, 128, 256, 512)
+
 
 class _MmMeta(type):
     def __getattr__(cls, name):
@@ -61,7 +65,10 @@ def _torch_load_ignoring_mm(path):
     pm = types.ModuleType("checkpoint_pickle")
     pm.Unpickler = _MmUnpickler
     pm.load = pickle.load
-    return torch.load(path, map_location="cpu", weights_only=False, pickle_module=pm)
+    try:
+        return torch.load(path, map_location="cpu", weights_only=False, pickle_module=pm, mmap=True)
+    except TypeError:
+        return torch.load(path, map_location="cpu", weights_only=False, pickle_module=pm)
 
 
 def to_snake(x_cl: torch.Tensor) -> torch.Tensor:
@@ -113,10 +120,48 @@ class MCASF(nn.Module):
             [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]], dtype=torch.float32
         ).view(1, 1, 3, 3)
         self.register_buffer("mask3", mask)
+        self._merge_weight = None
 
     @staticmethod
     def padding(input_tensor, padding):
         return F.pad(input_tensor, padding, mode="replicate")
+
+    def train(self, mode: bool = True):
+        # Eval merges the three dilated kernels into one 9x9 weight. Drop that
+        # cache whenever the module changes mode so later validation sees the
+        # kernels updated by the latest training step.
+        super().train(mode)
+        self._merge_weight = None
+        return self
+
+    def _build_merge_weight(self, h: torch.Tensor) -> torch.Tensor:
+        weight = torch.zeros((self.dim, 1, 9, 9), device=h.device, dtype=h.dtype)
+        weight[:, :, 4:5, 4:5] = self.alpha[0] * self.kernel_3[:, :, 1:2, 1:2]
+        weight[:, :, 3:4, 3:4] = self.alpha[0] * self.kernel_3[:, :, 0:1, 0:1]
+        weight[:, :, 3:4, 5:6] = self.alpha[0] * self.kernel_3[:, :, 0:1, 2:3]
+        weight[:, :, 5:6, 3:4] = self.alpha[0] * self.kernel_3[:, :, 2:3, 0:1]
+        weight[:, :, 5:6, 5:6] = self.alpha[0] * self.kernel_3[:, :, 2:3, 2:3]
+
+        weight[:, :, 2:3, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 0:1]
+        weight[:, :, 2:3, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 1:2]
+        weight[:, :, 2:3, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 2:3]
+        weight[:, :, 4:5, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 0:1]
+        weight[:, :, 4:5, 4:5] += self.alpha[1] * self.kernel_3_1[:, :, 1:2, 1:2]
+        weight[:, :, 4:5, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 2:3]
+        weight[:, :, 6:7, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 0:1]
+        weight[:, :, 6:7, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 1:2]
+        weight[:, :, 6:7, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 2:3]
+
+        weight[:, :, 0:1, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 0:1]
+        weight[:, :, 0:1, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 1:2]
+        weight[:, :, 0:1, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 2:3]
+        weight[:, :, 4:5, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 0:1]
+        weight[:, :, 4:5, 4:5] += self.alpha[2] * self.kernel_3_2[:, :, 1:2, 1:2]
+        weight[:, :, 4:5, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 2:3]
+        weight[:, :, 8:9, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 0:1]
+        weight[:, :, 8:9, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 1:2]
+        weight[:, :, 8:9, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 2:3]
+        return weight
 
     def forward(self, h: torch.Tensor):
         if self.training:
@@ -126,38 +171,11 @@ class MCASF(nn.Module):
             h3 = F.conv2d(self.padding(h, (4, 4, 4, 4)), self.kernel_3_2, padding=0, dilation=4, groups=self.dim)
             return self.alpha[0] * h1 + self.alpha[1] * h2 + self.alpha[2] * h3
 
-        if not hasattr(self, "_merge_weight"):
-            weight = torch.zeros((self.dim, 1, 9, 9), device=h.device, dtype=h.dtype)
-            weight[:, :, 4:5, 4:5] = self.alpha[0] * self.kernel_3[:, :, 1:2, 1:2]
-            weight[:, :, 3:4, 3:4] = self.alpha[0] * self.kernel_3[:, :, 0:1, 0:1]
-            weight[:, :, 3:4, 5:6] = self.alpha[0] * self.kernel_3[:, :, 0:1, 2:3]
-            weight[:, :, 5:6, 3:4] = self.alpha[0] * self.kernel_3[:, :, 2:3, 0:1]
-            weight[:, :, 5:6, 5:6] = self.alpha[0] * self.kernel_3[:, :, 2:3, 2:3]
-
-            weight[:, :, 2:3, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 0:1]
-            weight[:, :, 2:3, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 1:2]
-            weight[:, :, 2:3, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 2:3]
-            weight[:, :, 4:5, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 0:1]
-            weight[:, :, 4:5, 4:5] += self.alpha[1] * self.kernel_3_1[:, :, 1:2, 1:2]
-            weight[:, :, 4:5, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 2:3]
-            weight[:, :, 6:7, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 0:1]
-            weight[:, :, 6:7, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 1:2]
-            weight[:, :, 6:7, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 2:3]
-
-            weight[:, :, 0:1, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 0:1]
-            weight[:, :, 0:1, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 1:2]
-            weight[:, :, 0:1, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 2:3]
-            weight[:, :, 4:5, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 0:1]
-            weight[:, :, 4:5, 4:5] += self.alpha[2] * self.kernel_3_2[:, :, 1:2, 1:2]
-            weight[:, :, 4:5, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 2:3]
-            weight[:, :, 8:9, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 0:1]
-            weight[:, :, 8:9, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 1:2]
-            weight[:, :, 8:9, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 2:3]
-            self._merge_weight = weight
-
-        if DepthwiseFunction is not None:
-            return DepthwiseFunction.apply(h, self._merge_weight, None, 4, 4, False)
-        return F.conv2d(h, self._merge_weight, padding=4, groups=self.dim)
+        merge_weight = self._build_merge_weight(h)
+        self._merge_weight = merge_weight
+        if DepthwiseFunction is not None and h.is_cuda:
+            return DepthwiseFunction.apply(h, merge_weight, None, 4, 4, False)
+        return F.conv2d(h, merge_weight, padding=4, groups=self.dim)
 
 
 def patch_state_fusion_to_mcasf(module: nn.Module) -> None:
@@ -299,9 +317,11 @@ class ChessMambaDecoder(nn.Module):
 class SharedSpatialMambaEncoder(nn.Module):
     """Weight-sharing Spatial-Mamba encoder with Chessboard Shuffle across stages."""
 
-    def __init__(self, dims, out_indices, drop_path_rate=0.1):
+    def __init__(self, dims, out_indices, drop_path_rate=0.1, depths=TINY_DEPTHS):
         super().__init__()
-        self.base = Backbone_SpatialMamba(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        self.base = Backbone_SpatialMamba(
+            dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
+        )
         self.out_indices = out_indices
         self.temb_t1 = nn.Parameter(torch.zeros(1, 1, 1, 1))
         self.temb_t2 = nn.Parameter(torch.zeros(1, 1, 1, 1))
@@ -347,10 +367,14 @@ class SharedSpatialMambaEncoder(nn.Module):
 class DualSpatialMambaEncoder(nn.Module):
     """Independent Spatial-Mamba encoders for heterogeneous optical-SAR inputs."""
 
-    def __init__(self, dims, out_indices, drop_path_rate=0.1):
+    def __init__(self, dims, out_indices, drop_path_rate=0.1, depths=TINY_DEPTHS):
         super().__init__()
-        self.base1 = Backbone_SpatialMamba(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
-        self.base2 = Backbone_SpatialMamba(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+        self.base1 = Backbone_SpatialMamba(
+            dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
+        )
+        self.base2 = Backbone_SpatialMamba(
+            dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
+        )
         self.out_indices = out_indices
         patch_state_fusion_to_mcasf(self.base1)
         patch_state_fusion_to_mcasf(self.base2)
@@ -378,6 +402,30 @@ class DualSpatialMambaEncoder(nn.Module):
         return self._forward_single(self.base1, img_t1), self._forward_single(self.base2, img_t2)
 
 
+def _strip_prefix(key: str, prefix: str) -> str:
+    return key[len(prefix) :] if prefix and key.startswith(prefix) else key
+
+
+def _backbone_state_from_checkpoint(state_dict: dict, model_keys: set[str]) -> dict:
+    candidates = []
+    for prefix in ("backbone.", "model.backbone.", "module.backbone.", ""):
+        extracted = {}
+        for key, value in state_dict.items():
+            if prefix:
+                if not key.startswith(prefix):
+                    continue
+                mapped = _strip_prefix(key, prefix)
+            else:
+                mapped = key
+            if mapped in model_keys:
+                extracted[mapped] = value
+        if extracted:
+            candidates.append(extracted)
+    if not candidates:
+        return {}
+    return max(candidates, key=len)
+
+
 def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None = None) -> bool:
     ckpt_path = resolve_pretrained_path(pretrained_path)
     if ckpt_path is None:
@@ -394,34 +442,33 @@ def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None =
     targets = [encoder.base] if hasattr(encoder, "base") else [encoder.base1, encoder.base2]
     any_loaded = False
     for idx, target in enumerate(targets):
-        model_keys = set(target.state_dict().keys())
-        loaded = False
-        for pattern in ("backbone.", "model.backbone.", ""):
-            try:
-                if pattern:
-                    backbone_state = {
-                        k.replace(pattern, ""): v
-                        for k, v in state_dict.items()
-                        if k.startswith(pattern) and "backbone" in k
-                    }
-                else:
-                    backbone_state = {k: v for k, v in state_dict.items() if k in model_keys}
-                if backbone_state:
-                    missing, unexpected = target.load_state_dict(backbone_state, strict=False)
-                    loaded_keys = len(backbone_state) - len(missing)
-                    if loaded_keys > 0:
-                        tag = "base" if len(targets) == 1 else f"base{idx + 1}"
-                        print(
-                            f"[ChessMamba] {tag} weights loaded from {ckpt_path} "
-                            f"(loaded={loaded_keys}, missing={len(missing)}, unexpected={len(unexpected)})"
-                        )
-                        loaded = True
-                        any_loaded = True
-                        break
-            except Exception:
+        model_state = target.state_dict()
+        backbone_state = _backbone_state_from_checkpoint(state_dict, set(model_state.keys()))
+        matched = {}
+        shape_mismatch = []
+        for key, value in backbone_state.items():
+            if tuple(value.shape) != tuple(model_state[key].shape):
+                shape_mismatch.append(key)
                 continue
-        if not loaded:
+            matched[key] = value
+        if not matched:
             warnings.warn(f"Could not load backbone weights for target {idx}")
+            continue
+        missing, unexpected = target.load_state_dict(matched, strict=False)
+        missing_params = [k for k in missing if not k.endswith("mask3")]
+        tag = "base" if len(targets) == 1 else f"base{idx + 1}"
+        print(
+            f"[ChessMamba] {tag} weights loaded from {ckpt_path} "
+            f"(matched={len(matched)}, missing={len(missing)}, unexpected={len(unexpected)}, "
+            f"shape_mismatch={len(shape_mismatch)})"
+        )
+        if missing_params or unexpected or shape_mismatch:
+            warnings.warn(
+                f"{tag} pretrained load is incomplete: "
+                f"missing_params={len(missing_params)}, unexpected={len(unexpected)}, "
+                f"shape_mismatch={len(shape_mismatch)}"
+            )
+        any_loaded = True
     if not any_loaded:
         warnings.warn("Could not load any backbone weights from pretrained file")
     return any_loaded
@@ -430,7 +477,8 @@ def load_spatial_mamba_weights(encoder: nn.Module, pretrained_path: str | None =
 class _ChessMambaBase(nn.Module):
     def __init__(
         self,
-        dims=(64, 128, 256, 512),
+        dims=TINY_DIMS,
+        depths=TINY_DEPTHS,
         out_indices=(0, 1, 2, 3),
         decoder_out_channels=256,
         d_state=1,
@@ -442,14 +490,20 @@ class _ChessMambaBase(nn.Module):
         super().__init__()
         if isinstance(dims, list):
             dims = tuple(dims)
+        if isinstance(depths, list):
+            depths = tuple(depths)
         if isinstance(out_indices, list):
             out_indices = tuple(out_indices)
         self.dims = dims
+        self.depths = depths
         self.heterogeneous = bool(heterogeneous)
+        encoder_kwargs = dict(
+            dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
+        )
         if self.heterogeneous:
-            self.encoder = DualSpatialMambaEncoder(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+            self.encoder = DualSpatialMambaEncoder(**encoder_kwargs)
         else:
-            self.encoder = SharedSpatialMambaEncoder(dims=dims, out_indices=out_indices, drop_path_rate=drop_path_rate)
+            self.encoder = SharedSpatialMambaEncoder(**encoder_kwargs)
         self.decoder = ChessMambaDecoder(dims=dims, fpn_channels=decoder_out_channels, d_state=d_state)
         self.pretrained_loaded = False
         if pretrained:

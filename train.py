@@ -141,6 +141,7 @@ def main():
         num_classes=cfg["num_classes"],
         heterogeneous=cfg.get("heterogeneous", False),
         drop_path_rate=cfg.get("drop_path_rate", 0.1),
+        depths=cfg.get("depths", (2, 4, 8, 4)),
         pretrained=want_pretrained,
         pretrained_path=pretrained_path,
     ).to(device)
