@@ -24,8 +24,15 @@ def set_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
-def poly_lr(base_lr, curr_iter, max_iter, power=1.5):
-    progress = min(max(curr_iter / max(1, max_iter), 0.0), 1.0)
+def poly_lr(base_lr, curr_iter, max_iter, power=1.5, warmup_iters=0):
+    warmup_iters = max(0, int(warmup_iters))
+    max_iter = max(1, int(max_iter))
+    curr_iter = max(0, int(curr_iter))
+    if warmup_iters > 0 and curr_iter < warmup_iters:
+        return base_lr * float(curr_iter + 1) / float(warmup_iters)
+    remain = max(1, max_iter - warmup_iters)
+    progress = (curr_iter - warmup_iters) / float(remain)
+    progress = min(max(progress, 0.0), 1.0)
     return base_lr * ((1.0 - progress) ** power)
 
 

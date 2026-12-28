@@ -12,7 +12,7 @@
   Reference implementation for binary, semantic, and multimodal multiclass change detection.
 </p>
 
-ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decoder. Homogeneous optical pairs share one encoder; heterogeneous optical-SAR pairs use two unshared encoders. The same training and evaluation protocol covers LEVIR-CD, SECOND, BRIGHT, and Delta-SN6.
+ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decoder. Homogeneous optical pairs share one encoder; heterogeneous optical-SAR pairs use two unshared encoders. LEVIR-CD, SECOND, BRIGHT, and Delta-SN6 share the same evaluation protocol, with SECOND using its own training recipe.
 
 <p align="center">
   <img src="assets/fig1_overview.png" alt="Overview of ChessMamba" width="920"/>
@@ -26,8 +26,8 @@ ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decod
 
 - **Chessboard Shuffle** interleaves bi-temporal tokens and applies snake scanning, so cross-phase neighbors sit at sequence distance one.
 - **MCA-SSM / MCA-SF** refine the emitted state with mono-context dilated fusion at rates `{1, 2, 4}`.
-- Shared Spatial-Mamba weights are used for BCD and SCD. BRIGHT and Delta-SN6 use unshared dual encoders.
-- Task heads cover LEVIR-CD, SECOND, BRIGHT, and Delta-SN6 under one protocol.
+- Shared Spatial-Mamba weights are used for BCD and SCD. SCD runs the two timestamps independently and applies Chessboard Shuffle in the change decoder. BRIGHT and Delta-SN6 use unshared dual encoders.
+- Task heads cover LEVIR-CD, SECOND, BRIGHT, and Delta-SN6. SECOND uses a separate training recipe.
 
 <p align="center">
   <img src="assets/fig2_chessmamba_block.png" alt="ChessMamba block" width="900"/>
@@ -177,12 +177,12 @@ Delta-SN6 labels are index maps with classes `BG`, `AB`, `AR`, `AW`, `DB`, `DR`,
 | Item | Setting |
 | :--- | :--- |
 | Epochs | 50 |
-| Batch size | 6 |
+| Batch size | 6 for LEVIR-CD / BRIGHT / Delta-SN6; 4 for SECOND |
 | Optimizer | AdamW, lr = 5 × 10<sup>−4</sup>, weight decay = 5 × 10<sup>−4</sup> |
-| Schedule | polynomial decay (1 − t / T)<sup>1.5</sup> |
+| Schedule | polynomial decay (1 − t / T)<sup>1.5</sup>; SECOND uses power 0.9 and 5 warmup epochs |
 | Crop | 512 |
-| Augmentation | eight dihedral transforms |
-| Model selection | best validation IoU (BCD) or mIoU (SCD / MCD), without TTA |
+| Augmentation | eight dihedral transforms; SECOND also uses shift-scale and color jitter |
+| Model selection | best validation IoU (BCD), F<sub>scd</sub> (SECOND), or mIoU (MCD), without TTA |
 
 ```bash
 python train.py --config configs/levir_bcd.yaml --data-root /path/to/LEVIR-CD

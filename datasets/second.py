@@ -9,7 +9,7 @@ from .common import (
     list_images,
     normalize_tensor,
     read_image,
-    train_augment,
+    second_train_augment,
 )
 
 
@@ -49,7 +49,7 @@ class SECOND(Dataset):
             raise FileNotFoundError(f"SECOND split directory not found: {self.dir_im1}")
         self.names = list_images(self.dir_im1)
         self.aug = (
-            train_augment(self.crop_size, extra_targets={"mask2": "mask", "change": "mask"})
+            second_train_augment(self.crop_size, extra_targets={"mask2": "mask", "change": "mask"})
             if self.training
             else None
         )

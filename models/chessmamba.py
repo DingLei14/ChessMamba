@@ -364,6 +364,24 @@ class SharedSpatialMambaEncoder(nn.Module):
         return outs1, outs2
 
 
+class SharedIndependentSpatialMambaEncoder(nn.Module):
+    """Shared Spatial-Mamba weights with independent bi-temporal forwards.
+
+    SCD keeps Chessboard Shuffle in the decoder. The encoder therefore runs the
+    two timestamps separately and leaves the original Spatial-Mamba state fusion.
+    """
+
+    def __init__(self, dims, out_indices, drop_path_rate=0.1, depths=TINY_DEPTHS):
+        super().__init__()
+        self.base = Backbone_SpatialMamba(
+            dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
+        )
+        self.out_indices = out_indices
+
+    def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
+        return self.base(img_t1), self.base(img_t2)
+
+
 class DualSpatialMambaEncoder(nn.Module):
     """Independent Spatial-Mamba encoders for heterogeneous optical-SAR inputs."""
 
@@ -483,6 +501,7 @@ class _ChessMambaBase(nn.Module):
         decoder_out_channels=256,
         d_state=1,
         heterogeneous=False,
+        chessboard_encoder=True,
         drop_path_rate=0.1,
         pretrained=True,
         pretrained_path=None,
@@ -497,13 +516,16 @@ class _ChessMambaBase(nn.Module):
         self.dims = dims
         self.depths = depths
         self.heterogeneous = bool(heterogeneous)
+        self.chessboard_encoder = bool(chessboard_encoder)
         encoder_kwargs = dict(
             dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
         )
         if self.heterogeneous:
             self.encoder = DualSpatialMambaEncoder(**encoder_kwargs)
-        else:
+        elif self.chessboard_encoder:
             self.encoder = SharedSpatialMambaEncoder(**encoder_kwargs)
+        else:
+            self.encoder = SharedIndependentSpatialMambaEncoder(**encoder_kwargs)
         self.decoder = ChessMambaDecoder(dims=dims, fpn_channels=decoder_out_channels, d_state=d_state)
         self.pretrained_loaded = False
         if pretrained:
@@ -541,6 +563,8 @@ class ChessMambaSCD(_ChessMambaBase):
 
     def __init__(self, num_classes: int = 7, **kwargs):
         kwargs.setdefault("heterogeneous", False)
+        # Root SCD implementation keeps Chessboard Shuffle in the decoder only.
+        kwargs.setdefault("chessboard_encoder", False)
         super().__init__(**kwargs)
         self.num_classes = int(num_classes)
         self.semantic_head = nn.Conv2d(self.dims[-1], self.num_classes, kernel_size=1)

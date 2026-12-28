@@ -156,6 +156,7 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"], betas=(0.9, 0.999))
     sim_loss = SemanticConsistencyLoss().to(device)
     max_iter = max(1, len(train_loader) * cfg["epochs"])
+    warmup_iters = int(round(float(cfg.get("warmup_epochs", 0) or 0) * len(train_loader)))
     best_score = -1.0
     best_path = os.path.join(save_dir, "best.pth")
     global_iter = 0
@@ -165,7 +166,13 @@ def main():
         running = 0.0
         for step, batch in enumerate(train_loader, start=1):
             batch = to_device(batch, device)
-            lr = poly_lr(cfg["lr"], global_iter, max_iter, cfg.get("poly_power", 1.5))
+            lr = poly_lr(
+                cfg["lr"],
+                global_iter,
+                max_iter,
+                cfg.get("poly_power", 1.5),
+                warmup_iters=warmup_iters,
+            )
             for group in optimizer.param_groups:
                 group["lr"] = lr
 
