@@ -173,6 +173,20 @@ BRIGHT/
 
 **Delta-SN6**
 
+We also release Delta-SN6, a multiclass optical-SAR change detection dataset built from SpaceNet 6 over Rotterdam. It provides co-registered 0.5 m optical and fully polarimetric SAR images from 2007 and 2019, cropped into 900 × 900 tiles, with 2,818 annotated change instances. The labels cover directed building, road, and water changes. The dataset is split into 50% training, 20% validation, and 30% testing.
+
+<p align="center">
+  <img src="assets/delta_sn6_overview.jpg" alt="Delta-SN6 dataset overview" width="920"/>
+</p>
+
+<p align="center">
+  <i>Delta-SN6 provides multimodal and multi-temporal remote sensing images with ground-truth change labels.</i>
+</p>
+
+- Download: [Baidu Netdisk](https://pan.baidu.com/s/1xnZo_1lnuusBY2LtmflQbQ), extraction code `uwaa`
+- Paper: [Prior-guided Fusion of Multimodal Features for Change Detection in Optical-SAR Images](https://arxiv.org/abs/2604.05527)
+- Code: [liuxuanguang/FSTS-Net](https://github.com/liuxuanguang/FSTS-Net)
+
 ```text
 Delta-SN6/
   train|val|test/
@@ -223,7 +237,7 @@ SECOND images are already 512 and are evaluated without tiling. Use `--no-tta` t
 
 ```text
 ChessMamba/
-  assets/                    # figures cropped from the paper
+  assets/                    # paper figures and the Delta-SN6 overview
   configs/                   # paper-protocol experiment configs
   datasets/                  # LEVIR-CD, SECOND, BRIGHT, Delta-SN6 loaders and the SECOND split
   models/
