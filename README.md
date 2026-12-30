@@ -29,7 +29,7 @@ ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decod
 ## Highlights
 
 - **Chessboard Shuffle** interleaves bi-temporal tokens and applies snake scanning, so cross-phase neighbors sit at sequence distance one.
-- **Chess-aware state fusion** keeps the same-color neighborhood of the Spatial-Mamba fusion kernel.
+- **MCA-SSM / MCA-SF** refine the emitted state with mono-context dilated fusion at rates `{1, 2, 4}`.
 - One framework covers LEVIR-CD, SECOND, BRIGHT, and Delta-SN6.
 
 <p align="center">

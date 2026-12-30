@@ -1,4 +1,4 @@
-"""ChessMamba: Chessboard Shuffle and cross-temporal state-space decoding."""
+"""ChessMamba: Chessboard Shuffle + Mono-Context Aggregated SSM for change detection."""
 
 from __future__ import annotations
 
@@ -87,11 +87,13 @@ class ChessboardShuffle(nn.Module):
     """Interleave bi-temporal tokens and apply snake scanning."""
 
     def forward(self, feat_t1: torch.Tensor, feat_t2: torch.Tensor) -> torch.Tensor:
+        # NCHW -> NHWC, then column-wise interleave to (B, H, 2W, C)
         x1 = feat_t1.permute(0, 2, 3, 1).contiguous()
         x2 = feat_t2.permute(0, 2, 3, 1).contiguous()
         x_pair = torch.stack([x1, x2], dim=3)
         b, h, w, _, c = x_pair.shape
-        return to_snake(x_pair.reshape(b, h, w * 2, c))
+        x_int = x_pair.reshape(b, h, w * 2, c)
+        return to_snake(x_int)
 
     @staticmethod
     def restore(x_int: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -104,18 +106,12 @@ class ChessboardShuffle(nn.Module):
         return y1, y2
 
 
-class MonoContextFusion(nn.Module):
-    """Spatial-Mamba state fusion with optional chessboard sampling at dilation 1.
+class MCASF(nn.Module):
+    """Mono-Context Aggregated State Fusion with even dilations {1, 2, 4}."""
 
-    Dilations follow Spatial-Mamba: {1, 3, 5}. Chess-aware fusion keeps the
-    center and four corners of the dilation-1 kernel, matching the original
-    BCD/MCD encoder patch.
-    """
-
-    def __init__(self, dim: int, chessboard: bool = False):
+    def __init__(self, dim: int):
         super().__init__()
         self.dim = dim
-        self.chessboard = bool(chessboard)
         self.kernel_3 = nn.Parameter(torch.ones(dim, 1, 3, 3))
         self.kernel_3_1 = nn.Parameter(torch.ones(dim, 1, 3, 3))
         self.kernel_3_2 = nn.Parameter(torch.ones(dim, 1, 3, 3))
@@ -131,74 +127,59 @@ class MonoContextFusion(nn.Module):
         return F.pad(input_tensor, padding, mode="replicate")
 
     def train(self, mode: bool = True):
+        # Eval merges the three dilated kernels into one 9x9 weight. Drop that
+        # cache whenever the module changes mode so later validation sees the
+        # kernels updated by the latest training step.
         super().train(mode)
         self._merge_weight = None
         return self
 
-    def _kernel_d1(self) -> torch.Tensor:
-        return self.kernel_3 * self.mask3 if self.chessboard else self.kernel_3
-
     def _build_merge_weight(self, h: torch.Tensor) -> torch.Tensor:
-        weight = torch.zeros((self.dim, 1, 11, 11), device=h.device, dtype=h.dtype)
-        k1 = self._kernel_d1()
-        weight[:, :, 5:6, 5:6] = self.alpha[0] * k1[:, :, 1:2, 1:2]
-        weight[:, :, 4:5, 4:5] = self.alpha[0] * k1[:, :, 0:1, 0:1]
-        weight[:, :, 4:5, 5:6] = self.alpha[0] * k1[:, :, 0:1, 1:2]
-        weight[:, :, 4:5, 6:7] = self.alpha[0] * k1[:, :, 0:1, 2:3]
-        weight[:, :, 5:6, 4:5] = self.alpha[0] * k1[:, :, 1:2, 0:1]
-        weight[:, :, 5:6, 6:7] = self.alpha[0] * k1[:, :, 1:2, 2:3]
-        weight[:, :, 6:7, 4:5] = self.alpha[0] * k1[:, :, 2:3, 0:1]
-        weight[:, :, 6:7, 5:6] = self.alpha[0] * k1[:, :, 2:3, 1:2]
-        weight[:, :, 6:7, 6:7] = self.alpha[0] * k1[:, :, 2:3, 2:3]
+        weight = torch.zeros((self.dim, 1, 9, 9), device=h.device, dtype=h.dtype)
+        weight[:, :, 4:5, 4:5] = self.alpha[0] * self.kernel_3[:, :, 1:2, 1:2]
+        weight[:, :, 3:4, 3:4] = self.alpha[0] * self.kernel_3[:, :, 0:1, 0:1]
+        weight[:, :, 3:4, 5:6] = self.alpha[0] * self.kernel_3[:, :, 0:1, 2:3]
+        weight[:, :, 5:6, 3:4] = self.alpha[0] * self.kernel_3[:, :, 2:3, 0:1]
+        weight[:, :, 5:6, 5:6] = self.alpha[0] * self.kernel_3[:, :, 2:3, 2:3]
 
         weight[:, :, 2:3, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 0:1]
-        weight[:, :, 2:3, 5:6] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 1:2]
-        weight[:, :, 2:3, 8:9] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 2:3]
-        weight[:, :, 5:6, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 0:1]
-        weight[:, :, 5:6, 5:6] += self.alpha[1] * self.kernel_3_1[:, :, 1:2, 1:2]
-        weight[:, :, 5:6, 8:9] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 2:3]
-        weight[:, :, 8:9, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 0:1]
-        weight[:, :, 8:9, 5:6] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 1:2]
-        weight[:, :, 8:9, 8:9] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 2:3]
+        weight[:, :, 2:3, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 1:2]
+        weight[:, :, 2:3, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 0:1, 2:3]
+        weight[:, :, 4:5, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 0:1]
+        weight[:, :, 4:5, 4:5] += self.alpha[1] * self.kernel_3_1[:, :, 1:2, 1:2]
+        weight[:, :, 4:5, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 1:2, 2:3]
+        weight[:, :, 6:7, 2:3] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 0:1]
+        weight[:, :, 6:7, 4:5] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 1:2]
+        weight[:, :, 6:7, 6:7] = self.alpha[1] * self.kernel_3_1[:, :, 2:3, 2:3]
 
         weight[:, :, 0:1, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 0:1]
-        weight[:, :, 0:1, 5:6] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 1:2]
-        weight[:, :, 0:1, 10:11] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 2:3]
-        weight[:, :, 5:6, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 0:1]
-        weight[:, :, 5:6, 5:6] += self.alpha[2] * self.kernel_3_2[:, :, 1:2, 1:2]
-        weight[:, :, 5:6, 10:11] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 2:3]
-        weight[:, :, 10:11, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 0:1]
-        weight[:, :, 10:11, 5:6] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 1:2]
-        weight[:, :, 10:11, 10:11] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 2:3]
+        weight[:, :, 0:1, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 1:2]
+        weight[:, :, 0:1, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 0:1, 2:3]
+        weight[:, :, 4:5, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 0:1]
+        weight[:, :, 4:5, 4:5] += self.alpha[2] * self.kernel_3_2[:, :, 1:2, 1:2]
+        weight[:, :, 4:5, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 1:2, 2:3]
+        weight[:, :, 8:9, 0:1] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 0:1]
+        weight[:, :, 8:9, 4:5] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 1:2]
+        weight[:, :, 8:9, 8:9] = self.alpha[2] * self.kernel_3_2[:, :, 2:3, 2:3]
         return weight
 
     def forward(self, h: torch.Tensor):
         if self.training:
-            h1 = F.conv2d(self.padding(h, (1, 1, 1, 1)), self._kernel_d1(), padding=0, dilation=1, groups=self.dim)
-            h2 = F.conv2d(self.padding(h, (3, 3, 3, 3)), self.kernel_3_1, padding=0, dilation=3, groups=self.dim)
-            h3 = F.conv2d(self.padding(h, (5, 5, 5, 5)), self.kernel_3_2, padding=0, dilation=5, groups=self.dim)
+            k3 = self.kernel_3 * self.mask3
+            h1 = F.conv2d(self.padding(h, (1, 1, 1, 1)), k3, padding=0, dilation=1, groups=self.dim)
+            h2 = F.conv2d(self.padding(h, (2, 2, 2, 2)), self.kernel_3_1, padding=0, dilation=2, groups=self.dim)
+            h3 = F.conv2d(self.padding(h, (4, 4, 4, 4)), self.kernel_3_2, padding=0, dilation=4, groups=self.dim)
             return self.alpha[0] * h1 + self.alpha[1] * h2 + self.alpha[2] * h3
 
         merge_weight = self._build_merge_weight(h)
         self._merge_weight = merge_weight
         if DepthwiseFunction is not None and h.is_cuda:
-            return DepthwiseFunction.apply(h, merge_weight, None, 5, 5, False)
-        return F.conv2d(h, merge_weight, padding=5, groups=self.dim)
+            return DepthwiseFunction.apply(h, merge_weight, None, 4, 4, False)
+        return F.conv2d(h, merge_weight, padding=4, groups=self.dim)
 
 
-def _copy_fusion_weights(dst: MonoContextFusion, src: nn.Module) -> None:
-    with torch.no_grad():
-        dst.kernel_3.copy_(src.kernel_3)
-        if hasattr(src, "kernel_3_1"):
-            dst.kernel_3_1.copy_(src.kernel_3_1)
-        if hasattr(src, "kernel_3_2"):
-            dst.kernel_3_2.copy_(src.kernel_3_2)
-        if hasattr(src, "alpha") and src.alpha.numel() == 3:
-            dst.alpha.copy_(src.alpha)
-
-
-def patch_state_fusion(module: nn.Module, chessboard: bool) -> None:
-    """Replace Spatial-Mamba state fusion with a cache-safe mono-context fusion."""
+def patch_state_fusion_to_mcasf(module: nn.Module) -> None:
+    """Replace Spatial-Mamba state fusion with MCA-SF."""
     layers = getattr(module, "layers", None)
     if layers is None:
         return
@@ -207,44 +188,39 @@ def patch_state_fusion(module: nn.Module, chessboard: bool) -> None:
             sf = getattr(blk.self_attention, "state_fusion", None)
             if sf is None:
                 continue
-            new_sf = MonoContextFusion(sf.dim, chessboard=chessboard).to(next(blk.parameters()).device)
-            _copy_fusion_weights(new_sf, sf)
+            new_sf = MCASF(sf.dim).to(next(blk.parameters()).device)
+            with torch.no_grad():
+                new_sf.kernel_3.copy_(sf.kernel_3)
+                if hasattr(sf, "kernel_3_1"):
+                    new_sf.kernel_3_1.copy_(sf.kernel_3_1)
+                if hasattr(sf, "kernel_3_2"):
+                    new_sf.kernel_3_2.copy_(sf.kernel_3_2)
+                if hasattr(sf, "alpha") and sf.alpha.numel() == 3:
+                    new_sf.alpha.copy_(sf.alpha)
             blk.self_attention.state_fusion = new_sf
 
 
-class ChessNeighborhood(nn.Module):
-    """Same-color 3x3 aggregation used by the original SCD change block."""
+class MCASSM(nn.Module):
+    """Mono-Context Aggregated SSM used inside each ChessMamba block."""
 
-    def __init__(self, channels: int):
+    def __init__(self, channels: int, d_state: int = 1):
         super().__init__()
-        self.channels = channels
-        self.kernel_3 = nn.Parameter(torch.ones(channels, 1, 3, 3))
-        mask = torch.tensor(
-            [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0]], dtype=torch.float32
-        ).view(1, 1, 3, 3)
-        self.register_buffer("mask3", mask)
+        self.ssm = StructureAwareSSM(d_model=channels, d_state=d_state)
+        self.ssm.state_fusion = MCASF(self.ssm.d_inner)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        kernel = self.kernel_3 * self.mask3
-        return F.conv2d(F.pad(x, (1, 1, 1, 1), mode="replicate"), kernel, padding=0, groups=self.channels)
+    def forward(self, x_nhwc: torch.Tensor) -> torch.Tensor:
+        return self.ssm(x_nhwc)
 
 
 class ChessMambaBlock(nn.Module):
-    """Chessboard Shuffle + Structure-Aware SSM + de-interleave."""
+    """Chessboard Shuffle + MCA-SSM + de-interleave."""
 
-    def __init__(self, channels: int, d_state: int = 1, neighborhood: bool = False):
+    def __init__(self, channels: int, d_state: int = 1):
         super().__init__()
-        self.neighborhood = ChessNeighborhood(channels) if neighborhood else None
         self.shuffle = ChessboardShuffle()
-        self.ssm = StructureAwareSSM(d_model=channels, d_state=d_state)
-        fusion = MonoContextFusion(self.ssm.d_inner, chessboard=False)
-        _copy_fusion_weights(fusion, self.ssm.state_fusion)
-        self.ssm.state_fusion = fusion
+        self.ssm = MCASSM(channels, d_state=d_state)
 
     def forward(self, feat_t1: torch.Tensor, feat_t2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.neighborhood is not None:
-            feat_t1 = self.neighborhood(feat_t1)
-            feat_t2 = self.neighborhood(feat_t2)
         x_int = self.shuffle(feat_t1, feat_t2)
         y_int = self.ssm(x_int)
         return self.shuffle.restore(y_int)
@@ -268,20 +244,10 @@ class GroupFusion(nn.Module):
 class ChessMambaStage(nn.Module):
     """Per-scale ChessMamba interaction, fusion, and channel reduction."""
 
-    def __init__(
-        self,
-        channels: int,
-        fpn_channels: int,
-        num_layers: int = 1,
-        d_state: int = 1,
-        neighborhood: bool = False,
-    ):
+    def __init__(self, channels: int, fpn_channels: int, num_layers: int = 1, d_state: int = 1):
         super().__init__()
         self.layers = nn.ModuleList(
-            [
-                ChessMambaBlock(channels, d_state=d_state, neighborhood=neighborhood)
-                for _ in range(max(1, num_layers))
-            ]
+            [ChessMambaBlock(channels, d_state=d_state) for _ in range(max(1, num_layers))]
         )
         self.fusion = GroupFusion(channels)
         self.reduce = nn.Sequential(
@@ -295,114 +261,6 @@ class ChessMambaStage(nn.Module):
         for layer in self.layers:
             x1, x2 = layer(x1, x2)
         return self.reduce(self.fusion(x1, x2))
-
-
-class PyramidPoolingModule(nn.Module):
-    def __init__(self, in_channels, pool_scales, inner_channels, norm_layer, align_corners):
-        super().__init__()
-        self.pool_scales = pool_scales
-        self.align_corners = align_corners
-        self.stages = nn.ModuleList(
-            [
-                nn.Sequential(
-                    nn.AdaptiveAvgPool2d(output_size=(scale, scale)),
-                    nn.Conv2d(in_channels, inner_channels, kernel_size=1, bias=False),
-                )
-                for scale in pool_scales
-            ]
-        )
-        self.bottleneck = nn.Sequential(
-            nn.Conv2d(
-                in_channels + len(pool_scales) * inner_channels,
-                inner_channels,
-                kernel_size=3,
-                padding=1,
-                bias=False,
-            ),
-            norm_layer(inner_channels),
-            nn.ReLU(inplace=True),
-        )
-
-    def forward(self, x):
-        h, w = x.shape[2:]
-        priors = [x] + [
-            F.interpolate(stage(x), size=(h, w), mode="bilinear", align_corners=self.align_corners)
-            for stage in self.stages
-        ]
-        return self.bottleneck(torch.cat(priors, 1))
-
-
-class UPerFeatureHead(nn.Module):
-    """Multi-scale semantic decoder used by the original SECOND model."""
-
-    def __init__(
-        self,
-        in_channels,
-        fpn_channels=256,
-        pool_scales=(1, 2, 3, 6),
-        norm_layer=nn.BatchNorm2d,
-        align_corners=False,
-    ):
-        super().__init__()
-        self.align_corners = align_corners
-        self.psp_module = PyramidPoolingModule(
-            in_channels[-1], pool_scales, fpn_channels, norm_layer, align_corners
-        )
-        self.lateral_convs = nn.ModuleList()
-        self.fpn_convs = nn.ModuleList()
-        self.upsample_topdown = nn.ModuleList()
-        self.align_upsample = DySample(fpn_channels, scale=2, style="lp", groups=4, dyscope=False)
-        for in_channel in in_channels[:-1]:
-            self.lateral_convs.append(
-                nn.Sequential(
-                    nn.Conv2d(in_channel, fpn_channels, kernel_size=1, bias=False),
-                    norm_layer(fpn_channels),
-                    nn.ReLU(inplace=True),
-                )
-            )
-            self.fpn_convs.append(
-                nn.Sequential(
-                    nn.Conv2d(fpn_channels, fpn_channels, kernel_size=3, padding=1, bias=False),
-                    norm_layer(fpn_channels),
-                    nn.ReLU(inplace=True),
-                )
-            )
-            self.upsample_topdown.append(DySample(fpn_channels, scale=2, style="lp", groups=4, dyscope=False))
-        self.fpn_bottleneck = nn.Sequential(
-            nn.Conv2d(len(in_channels) * fpn_channels, fpn_channels, kernel_size=3, padding=1, bias=False),
-            norm_layer(fpn_channels),
-            nn.ReLU(inplace=True),
-        )
-        self.dropout = nn.Dropout2d(0.1)
-
-    def _upsample_to(self, x: torch.Tensor, target_hw: tuple[int, int]) -> torch.Tensor:
-        h, w = x.shape[2], x.shape[3]
-        th, tw = target_hw
-        while (h < th) or (w < tw):
-            x = self.align_upsample(x)
-            h, w = x.shape[2], x.shape[3]
-            if h >= th and w >= tw:
-                break
-        if (h, w) != (th, tw):
-            x = F.interpolate(x, size=target_hw, mode="bilinear", align_corners=self.align_corners)
-        return x
-
-    def forward(self, features):
-        f = self.psp_module(features[-1])
-        fpn_features = [f]
-        step = 0
-        for i in reversed(range(len(features) - 1)):
-            feature = self.lateral_convs[i](features[i])
-            f = self.upsample_topdown[step](f)
-            if f.shape[2:] != feature.shape[2:]:
-                f = F.interpolate(f, size=feature.shape[2:], mode="bilinear", align_corners=self.align_corners)
-            f = feature + f
-            fpn_features.append(self.fpn_convs[i](f))
-            step += 1
-        fpn_features.reverse()
-        for i in range(1, len(fpn_features)):
-            fpn_features[i] = self._upsample_to(fpn_features[i], fpn_features[0].shape[2:])
-        return self.dropout(self.fpn_bottleneck(torch.cat(fpn_features, dim=1)))
 
 
 class ChessMambaDecoder(nn.Module):
@@ -425,26 +283,13 @@ class ChessMambaDecoder(nn.Module):
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.refine(self.reduce(x))
 
-    def __init__(
-        self,
-        dims: list | tuple,
-        fpn_channels: int = 256,
-        d_state: int = 1,
-        neighborhood: bool = False,
-    ):
+    def __init__(self, dims: list | tuple, fpn_channels: int = 256, d_state: int = 1):
         super().__init__()
         self.fpn_channels = fpn_channels
         self.num_scales = len(dims)
-        self.top_block = ChessMambaStage(
-            channels=dims[-1], fpn_channels=fpn_channels, d_state=d_state, neighborhood=neighborhood
-        )
+        self.top_block = ChessMambaStage(channels=dims[-1], fpn_channels=fpn_channels, d_state=d_state)
         self.per_level = nn.ModuleList(
-            [
-                ChessMambaStage(
-                    channels=c, fpn_channels=fpn_channels, d_state=d_state, neighborhood=neighborhood
-                )
-                for c in dims[:-1]
-            ]
+            [ChessMambaStage(channels=c, fpn_channels=fpn_channels, d_state=d_state) for c in dims[:-1]]
         )
         self.align_upsample = DySample(in_channels=fpn_channels, scale=2, style="lp", groups=4, dyscope=False)
         self.concat_refine = self.ReduceRefine(in_channels=fpn_channels * self.num_scales, out_channels=fpn_channels)
@@ -480,7 +325,7 @@ class SharedSpatialMambaEncoder(nn.Module):
         self.out_indices = out_indices
         self.temb_t1 = nn.Parameter(torch.zeros(1, 1, 1, 1))
         self.temb_t2 = nn.Parameter(torch.zeros(1, 1, 1, 1))
-        patch_state_fusion(self.base, chessboard=True)
+        patch_state_fusion_to_mcasf(self.base)
 
     def forward(self, img_t1: torch.Tensor, img_t2: torch.Tensor):
         x1 = self.base.patch_embed(img_t1)
@@ -520,7 +365,11 @@ class SharedSpatialMambaEncoder(nn.Module):
 
 
 class SharedIndependentSpatialMambaEncoder(nn.Module):
-    """Shared Spatial-Mamba weights with independent bi-temporal forwards."""
+    """Shared Spatial-Mamba weights with independent bi-temporal forwards.
+
+    SCD keeps Chessboard Shuffle in the decoder. The encoder therefore runs the
+    two timestamps separately and leaves the original Spatial-Mamba state fusion.
+    """
 
     def __init__(self, dims, out_indices, drop_path_rate=0.1, depths=TINY_DEPTHS):
         super().__init__()
@@ -545,8 +394,8 @@ class DualSpatialMambaEncoder(nn.Module):
             dims=dims, depths=depths, out_indices=out_indices, drop_path_rate=drop_path_rate
         )
         self.out_indices = out_indices
-        patch_state_fusion(self.base1, chessboard=True)
-        patch_state_fusion(self.base2, chessboard=True)
+        patch_state_fusion_to_mcasf(self.base1)
+        patch_state_fusion_to_mcasf(self.base2)
 
     @staticmethod
     def _forward_single(base_model: nn.Module, img: torch.Tensor):
@@ -653,7 +502,6 @@ class _ChessMambaBase(nn.Module):
         d_state=1,
         heterogeneous=False,
         chessboard_encoder=True,
-        decoder_neighborhood=False,
         drop_path_rate=0.1,
         pretrained=True,
         pretrained_path=None,
@@ -678,12 +526,7 @@ class _ChessMambaBase(nn.Module):
             self.encoder = SharedSpatialMambaEncoder(**encoder_kwargs)
         else:
             self.encoder = SharedIndependentSpatialMambaEncoder(**encoder_kwargs)
-        self.decoder = ChessMambaDecoder(
-            dims=dims,
-            fpn_channels=decoder_out_channels,
-            d_state=d_state,
-            neighborhood=decoder_neighborhood,
-        )
+        self.decoder = ChessMambaDecoder(dims=dims, fpn_channels=decoder_out_channels, d_state=d_state)
         self.pretrained_loaded = False
         if pretrained:
             try:
@@ -698,7 +541,6 @@ class ChessMambaBCD(_ChessMambaBase):
 
     def __init__(self, num_classes: int = 2, **kwargs):
         kwargs.setdefault("heterogeneous", False)
-        kwargs.setdefault("decoder_neighborhood", False)
         super().__init__(**kwargs)
         self.num_classes = int(num_classes)
         self.change_head = nn.Sequential(
@@ -717,20 +559,17 @@ class ChessMambaBCD(_ChessMambaBase):
 
 
 class ChessMambaSCD(_ChessMambaBase):
-    """Semantic change detection variant with a shared UPer decoder."""
+    """Semantic change detection variant with shared semantic heads."""
 
     def __init__(self, num_classes: int = 7, **kwargs):
         kwargs.setdefault("heterogeneous", False)
+        # Root SCD implementation keeps Chessboard Shuffle in the decoder only.
         kwargs.setdefault("chessboard_encoder", False)
-        kwargs.setdefault("decoder_neighborhood", True)
         super().__init__(**kwargs)
         self.num_classes = int(num_classes)
-        decoder_out_channels = self.decoder.fpn_channels
-        self.semantic_decoder = UPerFeatureHead(in_channels=self.dims, fpn_channels=decoder_out_channels)
-        self.seg_head_t1 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
-        self.seg_head_t2 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
+        self.semantic_head = nn.Conv2d(self.dims[-1], self.num_classes, kernel_size=1)
         self.change_head = nn.Sequential(
-            nn.Conv2d(decoder_out_channels, 64, kernel_size=3, padding=1, bias=False),
+            nn.Conv2d(self.decoder.fpn_channels, 64, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(64),
             nn.ReLU(inplace=True),
             nn.Conv2d(64, 1, kernel_size=1),
@@ -740,10 +579,8 @@ class ChessMambaSCD(_ChessMambaBase):
         input_hw = img_t1.shape[-2:]
         feats_t1, feats_t2 = self.encoder(img_t1, img_t2)
         change_feat = self.decoder(feats_t1, feats_t2)
-        sem_t1 = self.seg_head_t1(self.semantic_decoder(feats_t1))
-        sem_t2 = self.seg_head_t2(self.semantic_decoder(feats_t2))
-        sem_t1 = F.interpolate(sem_t1, size=input_hw, mode="bilinear", align_corners=False)
-        sem_t2 = F.interpolate(sem_t2, size=input_hw, mode="bilinear", align_corners=False)
+        sem_t1 = F.interpolate(self.semantic_head(feats_t1[-1]), size=input_hw, mode="bilinear", align_corners=False)
+        sem_t2 = F.interpolate(self.semantic_head(feats_t2[-1]), size=input_hw, mode="bilinear", align_corners=False)
         change_logits = F.interpolate(self.change_head(change_feat), size=input_hw, mode="bilinear", align_corners=False)
         return sem_t1, sem_t2, change_logits
 
@@ -753,7 +590,6 @@ class ChessMambaMCD(_ChessMambaBase):
 
     def __init__(self, num_classes: int = 4, **kwargs):
         kwargs.setdefault("heterogeneous", True)
-        kwargs.setdefault("decoder_neighborhood", False)
         super().__init__(**kwargs)
         self.num_classes = int(num_classes)
         self.change_head = nn.Sequential(
