@@ -239,12 +239,11 @@ ChessMamba/
 
 ## Related SCD work
 
-ChessMamba continues a line of semantic change detection models from the same group. Listed from newest to oldest:
+Listed from newest to oldest:
 
-| Model | Idea | Paper | Code |
-| :--- | :--- | :--- | :--- |
-| [SCanNet](https://github.com/DingLei14/SCanNet) | Joint spatio-temporal modeling of `from-to` semantic transitions with SCanFormer and temporal consistency constraints. | [IEEE TGRS 2024](https://ieeexplore.ieee.org/document/10443352) | [DingLei14/SCanNet](https://github.com/DingLei14/SCanNet) |
-| [Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) | Bi-temporal semantic reasoning with Siamese and cross-temporal reasoning blocks, plus a semantic consistency loss. | [IEEE TGRS 2022](https://ieeexplore.ieee.org/document/9721305) | [DingLei14/Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) |
+- [GSTM-SCD](https://github.com/liuxuanguang/GSTM-SCD)
+- [SCanNet](https://github.com/DingLei14/SCanNet)
+- [Bi-SRNet](https://github.com/DingLei14/Bi-SRNet)
 
 ## Citation
 
@@ -264,30 +263,6 @@ Official version: [https://www.sciencedirect.com/science/article/pii/S0924271626
   year    = {2027},
   doi     = {10.1016/j.isprsjprs.2026.12.024},
   url     = {https://www.sciencedirect.com/science/article/pii/S0924271626006507}
-}
-```
-
-If you use the related SCD models, please cite:
-
-```bibtex
-@article{ding2022bisrnet,
-  title   = {Bi-Temporal Semantic Reasoning for the Semantic Change Detection in {HR} Remote Sensing Images},
-  author  = {Ding, Lei and Guo, Haitao and Liu, Sicong and Mou, Lichao and Zhang, Jing and Bruzzone, Lorenzo},
-  journal = {IEEE Transactions on Geoscience and Remote Sensing},
-  volume  = {60},
-  pages   = {1--14},
-  year    = {2022},
-  doi     = {10.1109/TGRS.2022.3154390}
-}
-
-@article{ding2024scannet,
-  title   = {Joint Spatio-Temporal Modeling for Semantic Change Detection in Remote Sensing Images},
-  author  = {Ding, Lei and Zhang, Jing and Guo, Haitao and Zhang, Kai and Liu, Bing and Bruzzone, Lorenzo},
-  journal = {IEEE Transactions on Geoscience and Remote Sensing},
-  volume  = {62},
-  pages   = {1--14},
-  year    = {2024},
-  doi     = {10.1109/TGRS.2024.3362795}
 }
 ```
 
