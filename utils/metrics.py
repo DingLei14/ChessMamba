@@ -100,7 +100,7 @@ class SCDMetrics:
         binary[1, 1] = self.hist[1:, 1:].sum()
         iou = np.diag(binary) / (binary.sum(0) + binary.sum(1) - np.diag(binary) + 1e-10)
         miou = float(np.mean(iou))
-        oa = float(np.diag(self.hist).sum() / (self.hist.sum() + 1e-10))
+        oa = float(np.diag(binary).sum() / (binary.sum() + 1e-10))
         hist = self.hist.copy()
         hist[0, 0] = 0
         sek = float(_kappa(hist) * math.exp(iou[1] - 1))

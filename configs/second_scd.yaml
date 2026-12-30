@@ -10,10 +10,11 @@ val_batch_size: 4
 epochs: 50
 lr: 0.0005
 weight_decay: 0.0005
-poly_power: 0.9
-warmup_epochs: 5
+poly_power: 1.5
+warmup_epochs: 0
 drop_path_rate: 0.1
 depths: [2, 4, 8, 4]
+ignore_index: 0
 select_metric: fscd
 tta: true
 num_workers: 4

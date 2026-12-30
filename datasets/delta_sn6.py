@@ -4,12 +4,13 @@ import numpy as np
 from torch.utils.data import Dataset
 
 from .common import (
+    IMAGE_EXTS,
+    build_patch_index,
     ensure_hwc3,
     image_size,
     list_images,
     pad_to_window,
     read_image,
-    sliding_positions,
     to_index_mask,
     train_augment,
 )
@@ -42,36 +43,48 @@ class DeltaSN6(Dataset):
         if not os.path.isdir(self.dir_opt):
             raise FileNotFoundError(f"Delta-SN6 split directory not found: {self.dir_opt}")
         self.names = list_images(self.dir_opt)
+        self.sar_index = self._index_directory(self.dir_sar)
+        self.label_index = self._index_directory(self.dir_label)
         self.aug = train_augment(self.crop_size) if self.training else None
         self.patch_index = None
         if not self.training:
-            self.patch_index = []
-            for idx, name in enumerate(self.names):
-                h, w = image_size(os.path.join(self.dir_label, name))
-                H, W = max(h, self.crop_size), max(w, self.crop_size)
-                for y in sliding_positions(H, self.crop_size):
-                    for x in sliding_positions(W, self.crop_size):
-                        self.patch_index.append((idx, y, x, h, w))
+            self.patch_index = build_patch_index(
+                len(self.names),
+                lambda idx: image_size(self._match(self.label_index, self.names[idx], self.dir_label)),
+                self.crop_size,
+            )
 
     def __len__(self):
         if self.training:
             return len(self.names) * self.crop_nums
         return len(self.patch_index)
 
-    def _match(self, directory, name):
-        path = os.path.join(directory, name)
-        if os.path.exists(path):
-            return path
+    @staticmethod
+    def _index_directory(directory):
+        index = {}
+        if not os.path.isdir(directory):
+            return index
+        for name in os.listdir(directory):
+            stem, ext = os.path.splitext(name)
+            if ext.lower() not in IMAGE_EXTS:
+                continue
+            path = os.path.join(directory, name)
+            index[name] = path
+            index.setdefault(stem, path)
+        return index
+
+    def _match(self, index, name, directory):
+        if name in index:
+            return index[name]
         stem = os.path.splitext(name)[0]
-        for cand in os.listdir(directory):
-            if os.path.splitext(cand)[0] == stem:
-                return os.path.join(directory, cand)
+        if stem in index:
+            return index[stem]
         raise FileNotFoundError(f"Cannot match '{name}' in {directory}")
 
     def _load(self, name):
-        opt = ensure_hwc3(read_image(self._match(self.dir_opt, name))).astype(np.float32)
-        sar = ensure_hwc3(read_image(self._match(self.dir_sar, name))).astype(np.float32)
-        label = to_index_mask(read_image(self._match(self.dir_label, name))).astype(np.int64)
+        opt = ensure_hwc3(read_image(os.path.join(self.dir_opt, name))).astype(np.float32)
+        sar = ensure_hwc3(read_image(self._match(self.sar_index, name, self.dir_sar))).astype(np.float32)
+        label = to_index_mask(read_image(self._match(self.label_index, name, self.dir_label))).astype(np.int64)
         if opt.max() > 1.5:
             opt = opt / 255.0
         opt = (opt - self.MEAN_OPT) / self.STD_OPT

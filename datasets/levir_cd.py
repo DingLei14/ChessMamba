@@ -4,13 +4,13 @@ import numpy as np
 from torch.utils.data import Dataset
 
 from .common import (
+    build_patch_index,
     ensure_hwc3,
     image_size,
     list_images,
     normalize_tensor,
     pad_to_window,
     read_image,
-    sliding_positions,
     to_index_mask,
     train_augment,
 )
@@ -43,13 +43,11 @@ class LevirCD(Dataset):
         self.aug = train_augment(self.crop_size) if self.training else None
         self.patch_index = None
         if not self.training:
-            self.patch_index = []
-            for idx, name in enumerate(self.names):
-                h, w = image_size(os.path.join(self.dir_label, name))
-                H, W = max(h, self.crop_size), max(w, self.crop_size)
-                for y in sliding_positions(H, self.crop_size):
-                    for x in sliding_positions(W, self.crop_size):
-                        self.patch_index.append((idx, y, x, h, w))
+            self.patch_index = build_patch_index(
+                len(self.names),
+                lambda idx: image_size(os.path.join(self.dir_label, self.names[idx])),
+                self.crop_size,
+            )
 
     def __len__(self):
         if self.training:

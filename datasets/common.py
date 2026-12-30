@@ -67,6 +67,18 @@ def sliding_positions(total: int, window: int) -> list[int]:
     return positions
 
 
+def build_patch_index(num_images: int, image_hw, crop_size: int) -> list[tuple[int, int, int, int, int]]:
+    """Build sliding-window evaluation indices as (image_idx, y, x, h, w)."""
+    patch_index = []
+    for idx in range(num_images):
+        h, w = image_hw(idx)
+        height, width = max(h, crop_size), max(w, crop_size)
+        for y in sliding_positions(height, crop_size):
+            for x in sliding_positions(width, crop_size):
+                patch_index.append((idx, y, x, h, w))
+    return patch_index
+
+
 def pad_to_window(img: np.ndarray, crop_size: int) -> np.ndarray:
     h, w = img.shape[:2]
     H, W = max(h, crop_size), max(w, crop_size)
@@ -101,27 +113,20 @@ def train_augment(crop_size: int, extra_targets=None):
     )
 
 
-def second_train_augment(crop_size: int, extra_targets=None):
-    """SECOND training transforms used by the root semantic-change loader."""
+def second_spatial_augment(crop_size: int, extra_targets=None):
+    """Paired spatial transforms used by the original SECOND loader."""
     additional_targets = {"image2": "image"}
     if extra_targets:
         additional_targets.update(extra_targets)
     return A.Compose(
-        [
-            pad_if_needed(crop_size),
-            A.RandomCrop(height=crop_size, width=crop_size),
-            A.VerticalFlip(p=0.5),
-            A.HorizontalFlip(p=0.5),
-            A.Transpose(p=0.5),
-            A.RandomRotate90(p=0.5),
-            A.ShiftScaleRotate(
-                scale_limit=0.5, rotate_limit=0, shift_limit=0.1, p=0.5, border_mode=0
-            ),
-            A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1, hue=0.1, p=0.5),
-        ],
-        p=0.8,
+        [A.SquareSymmetry(p=1.0)],
         additional_targets=additional_targets,
     )
+
+
+def second_spectral_augment():
+    """Independent per-image color jitter used by the original SECOND loader."""
+    return A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1, hue=0.1, p=0.25)
 
 
 def normalize_tensor(img: np.ndarray, mean: Iterable[float], std: Iterable[float]):

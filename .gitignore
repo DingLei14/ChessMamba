@@ -6,6 +6,7 @@ build/
 dist/
 outputs/
 checkpoints/
+data/
 *.log
 
 # GitHub rejects files larger than 100 MB. Keep the ADE20K checkpoint locally.

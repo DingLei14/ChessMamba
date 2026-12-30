@@ -5,11 +5,11 @@ from torch.utils.data import Dataset
 
 from .common import (
     IMAGE_EXTS,
+    build_patch_index,
     ensure_hwc3,
     image_size,
     pad_to_window,
     read_image,
-    sliding_positions,
     to_index_mask,
     train_augment,
 )
@@ -25,10 +25,10 @@ def _read_split_list(root: str, split: str) -> list[str]:
             with open(path, "r", encoding="utf-8") as f:
                 names = [ln.strip() for ln in f.readlines() if ln.strip()]
             return [os.path.splitext(n)[0] for n in names]
-    pre_dir = os.path.join(root, "pre-event")
-    if os.path.isdir(pre_dir):
-        return [os.path.splitext(n)[0] for n in sorted(os.listdir(pre_dir)) if n.lower().endswith(IMAGE_EXTS)]
-    return []
+    raise FileNotFoundError(
+        f"BRIGHT split list not found under {root}. "
+        f"Expected splitname/standard_ML/{split}_set.txt"
+    )
 
 
 def _index_directory(directory: str) -> dict[str, str]:
@@ -93,13 +93,11 @@ class BRIGHT(Dataset):
 
         self.patch_index = None
         if not self.training:
-            self.patch_index = []
-            for idx, entry in enumerate(self.entries):
-                h, w = image_size(entry["label"])
-                H, W = max(h, self.crop_size), max(w, self.crop_size)
-                for y in sliding_positions(H, self.crop_size):
-                    for x in sliding_positions(W, self.crop_size):
-                        self.patch_index.append((idx, y, x, h, w))
+            self.patch_index = build_patch_index(
+                len(self.entries),
+                lambda idx: image_size(self.entries[idx]["label"]),
+                self.crop_size,
+            )
         self._cache_idx = None
         self._cache = None
 

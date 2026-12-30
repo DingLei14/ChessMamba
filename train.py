@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 
 from datasets import build_dataset
 from utils.engine import ensure_dir, evaluate_loader, load_config, poly_lr, set_seed, to_device
-from utils.losses import SemanticConsistencyLoss
+from utils.losses import SemanticConsistencyLoss, WeightedBCEWithLogits
 
 
 def parse_args():
@@ -47,7 +47,7 @@ def build_loaders(cfg):
         batch_size=cfg["batch_size"],
         shuffle=True,
         num_workers=workers,
-        drop_last=True,
+        drop_last=False,
         pin_memory=torch.cuda.is_available(),
     )
     val_loader = DataLoader(
@@ -95,11 +95,12 @@ def confirm_missing_pretrained(allow_no_pretrain=False, pretrained_path=None, re
         raise SystemExit("Training stopped. Load the pretrained weights and try again.")
 
 
-def scd_loss(outputs, batch, sim_loss):
+def scd_loss(outputs, batch, sim_loss, change_loss, ignore_index=0):
     sem_t1, sem_t2, change_logits = outputs
-    loss_bce = F.binary_cross_entropy_with_logits(change_logits, batch["label"].float().unsqueeze(1))
+    loss_bce = change_loss(change_logits, batch["label"].float().unsqueeze(1))
     loss_sem = 0.5 * (
-        F.cross_entropy(sem_t1, batch["label_t1"].long()) + F.cross_entropy(sem_t2, batch["label_t2"].long())
+        F.cross_entropy(sem_t1, batch["label_t1"].long(), ignore_index=ignore_index)
+        + F.cross_entropy(sem_t2, batch["label_t2"].long(), ignore_index=ignore_index)
     )
     loss_sim = sim_loss(sem_t1, sem_t2, batch["label"])
     return loss_bce + loss_sem + loss_sim
@@ -155,6 +156,8 @@ def main():
     train_loader, val_loader = build_loaders(cfg)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"], betas=(0.9, 0.999))
     sim_loss = SemanticConsistencyLoss().to(device)
+    change_loss = WeightedBCEWithLogits().to(device)
+    ignore_index = int(cfg.get("ignore_index", -100))
     max_iter = max(1, len(train_loader) * cfg["epochs"])
     warmup_iters = int(round(float(cfg.get("warmup_epochs", 0) or 0) * len(train_loader)))
     best_score = -1.0
@@ -180,7 +183,7 @@ def main():
             if cfg["task"] == "bcd":
                 loss = F.binary_cross_entropy_with_logits(outputs, batch["label"].float().unsqueeze(1))
             elif cfg["task"] == "scd":
-                loss = scd_loss(outputs, batch, sim_loss)
+                loss = scd_loss(outputs, batch, sim_loss, change_loss, ignore_index=ignore_index)
             else:
                 loss = F.cross_entropy(outputs, batch["label"].long())
 

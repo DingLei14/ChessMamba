@@ -25,8 +25,8 @@ ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decod
 ## Highlights
 
 - **Chessboard Shuffle** interleaves bi-temporal tokens and applies snake scanning, so cross-phase neighbors sit at sequence distance one.
-- **MCA-SSM / MCA-SF** refine the emitted state with mono-context dilated fusion at rates `{1, 2, 4}`.
-- Shared Spatial-Mamba weights are used for BCD and SCD. SCD runs the two timestamps independently and applies Chessboard Shuffle in the change decoder. BRIGHT and Delta-SN6 use unshared dual encoders.
+- **Chess-aware state fusion** keeps the same-color neighborhood of the Spatial-Mamba fusion kernel. BCD and MCD apply it in the encoder; SCD keeps the original Spatial-Mamba encoder and applies Chessboard Shuffle in the change decoder.
+- Shared Spatial-Mamba weights are used for BCD and SCD. SCD uses a UPer semantic decoder on the encoder pyramid. BRIGHT and Delta-SN6 use unshared dual encoders.
 - Task heads cover LEVIR-CD, SECOND, BRIGHT, and Delta-SN6. SECOND uses a separate training recipe.
 
 <p align="center">
@@ -42,7 +42,7 @@ ChessMamba couples a Spatial-Mamba encoder with a lightweight cross-source decod
     <td align="center" width="42%">
       <img src="assets/fig3_mono_context.png" alt="Mono-context aggregation" width="360"/>
       <br/>
-      <i>Figure 3. MCA-SF aggregates mono-context with dilated kernels at rates 1, 2, and 4.</i>
+      <i>Figure 3. Chess-aware mono-context aggregation on the Spatial-Mamba fusion neighborhood.</i>
     </td>
     <td align="center" width="58%">
       <img src="assets/fig4_task_variants.png" alt="Task-specific ChessMamba variants" width="460"/>
@@ -91,7 +91,7 @@ pip install -r requirements.txt
 bash scripts/build_kernels.sh
 ```
 
-`scripts/build_kernels.sh` compiles `selective_scan_cuda_oflex_rh`. The compile is memory-heavy; `MAX_JOBS=1` is the default. The optional `dwconv2d` kernel is used when available; otherwise MCA-SF falls back to grouped convolution.
+`scripts/build_kernels.sh` compiles `selective_scan_cuda_oflex_rh`. The compile is memory-heavy; `MAX_JOBS=1` is the default. The optional `dwconv2d` kernel is used when available; otherwise state fusion falls back to grouped convolution.
 
 ## Pretrained weights
 
@@ -123,7 +123,7 @@ Set `--data-root` to the dataset directory.
 | Dataset | Task | Sensors | Layout |
 | :--- | :--- | :--- | :--- |
 | LEVIR-CD | BCD | optical | `train\|val\|test/{A,B,label}` |
-| SECOND | SCD | optical | `train\|val\|test/{im1,im2,label1,label2}` |
+| SECOND | SCD | optical | `train\|train_pool/{im1,im2,label1,label2}` and `test/{im1,im2,label1,label2}` |
 | BRIGHT | MCD | optical + SAR | `pre-event/`, `post-event/`, `target/`, `splitname/standard_ML/` |
 | Delta-SN6 | MCD | optical + SAR | `train\|val\|test/{opt,sar,label}` |
 
@@ -141,14 +141,19 @@ LEVIR-CD/
 
 ```text
 SECOND/
-  train|val|test/
+  train/ or train_pool/
+    im1/
+    im2/
+    label1/
+    label2/
+  test/
     im1/
     im2/
     label1/
     label2/
 ```
 
-SECOND labels may be RGB palette maps or single-channel index maps. The seven classes are unchanged, water, ground, low vegetation, tree, building, and playground.
+The official SECOND release provides 2968 train pairs and 1694 test pairs. ChessMamba reads the 4:1 train/val split from `datasets/second_split.yaml` (2375 train / 593 val), matching the lists published with Bi-SRNet and SCanNet. Pre-split `train/` and `val/` folders are also accepted. SECOND labels may be RGB palette maps or single-channel index maps. The seven classes are unchanged, water, ground, low vegetation, tree, building, and playground.
 
 **BRIGHT**
 
@@ -179,9 +184,9 @@ Delta-SN6 labels are index maps with classes `BG`, `AB`, `AR`, `AW`, `DB`, `DR`,
 | Epochs | 50 |
 | Batch size | 6 for LEVIR-CD / BRIGHT / Delta-SN6; 4 for SECOND |
 | Optimizer | AdamW, lr = 5 × 10<sup>−4</sup>, weight decay = 5 × 10<sup>−4</sup> |
-| Schedule | polynomial decay (1 − t / T)<sup>1.5</sup>; SECOND uses power 0.9 and 5 warmup epochs |
+| Schedule | polynomial decay (1 − t / T)<sup>1.5</sup> |
 | Crop | 512 |
-| Augmentation | eight dihedral transforms; SECOND also uses shift-scale and color jitter |
+| Augmentation | eight dihedral transforms; SECOND also uses independent color jitter |
 | Model selection | best validation IoU (BCD), F<sub>scd</sub> (SECOND), or mIoU (MCD), without TTA |
 
 ```bash
@@ -214,9 +219,9 @@ SECOND images are already 512 and are evaluated without tiling. Use `--no-tta` t
 ChessMamba/
   assets/                    # figures cropped from the paper
   configs/                   # paper-protocol experiment configs
-  datasets/                  # LEVIR-CD, SECOND, BRIGHT, Delta-SN6 loaders
+  datasets/                  # LEVIR-CD, SECOND, BRIGHT, Delta-SN6 loaders and the SECOND split
   models/
-    chessmamba.py            # Chessboard Shuffle, MCA-SSM, decoder, task heads
+    chessmamba.py            # Chessboard Shuffle, decoder, and task heads
     pretrained.py            # Spatial-Mamba checkpoint lookup
     dysample.py
     spatial_mamba/           # Spatial-Mamba encoder and kernels

@@ -29,10 +29,8 @@ def poly_lr(base_lr, curr_iter, max_iter, power=1.5, warmup_iters=0):
     max_iter = max(1, int(max_iter))
     curr_iter = max(0, int(curr_iter))
     if warmup_iters > 0 and curr_iter < warmup_iters:
-        return base_lr * float(curr_iter + 1) / float(warmup_iters)
-    remain = max(1, max_iter - warmup_iters)
-    progress = (curr_iter - warmup_iters) / float(remain)
-    progress = min(max(progress, 0.0), 1.0)
+        return base_lr * float(curr_iter) / float(warmup_iters)
+    progress = min(max(curr_iter / float(max_iter), 0.0), 1.0)
     return base_lr * ((1.0 - progress) ** power)
 
 
@@ -82,14 +80,20 @@ def predict_batch(model, img_t1, img_t2, task, tta=False):
         if task == "scd":
             pred = tuple(unflip(p, mode) for p in pred)
             if outputs is None:
-                outputs = [p.clone() for p in pred]
+                outputs = [p.clone() for p in pred[:2]]
+                change_probs = [torch.sigmoid(pred[2])]
             else:
-                outputs = [a + b for a, b in zip(outputs, pred)]
+                outputs = [a + b for a, b in zip(outputs, pred[:2])]
+                change_probs.append(torch.sigmoid(pred[2]))
         else:
             pred = unflip(pred, mode)
             outputs = pred if outputs is None else outputs + pred
     if task == "scd":
-        return tuple(p / len(modes) for p in outputs)
+        sem_t1 = outputs[0] / len(modes)
+        sem_t2 = outputs[1] / len(modes)
+        change_prob = torch.stack(change_probs, dim=0).mean(dim=0).clamp(1e-6, 1.0 - 1e-6)
+        change_logits = torch.log(change_prob / (1.0 - change_prob))
+        return sem_t1, sem_t2, change_logits
     return outputs / len(modes)
 
 
