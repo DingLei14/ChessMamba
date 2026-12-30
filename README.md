@@ -9,6 +9,12 @@
 </p>
 
 <p align="center">
+  <a href="https://www.sciencedirect.com/science/article/pii/S0924271626006507">ISPRS Journal of Photogrammetry and Remote Sensing, 2027</a>
+  ·
+  <a href="https://doi.org/10.1016/j.isprsjprs.2026.12.024">DOI: 10.1016/j.isprsjprs.2026.12.024</a>
+</p>
+
+<p align="center">
   Reference implementation for binary, semantic, and multimodal multiclass change detection.
 </p>
 
@@ -233,23 +239,31 @@ ChessMamba/
 
 ## Related SCD work
 
-ChessMamba continues a line of semantic change detection models from the same group:
+ChessMamba continues a line of semantic change detection models from the same group. Listed from newest to oldest:
 
-| Model | Idea | Code |
-| :--- | :--- | :--- |
-| [Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) | Bi-temporal semantic reasoning with Siamese and cross-temporal reasoning blocks, plus a semantic consistency loss. | [DingLei14/Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) |
-| [SCanNet](https://github.com/DingLei14/SCanNet) | Joint spatio-temporal modeling of `from-to` semantic transitions with SCanFormer and temporal consistency constraints. | [DingLei14/SCanNet](https://github.com/DingLei14/SCanNet) |
+| Model | Idea | Paper | Code |
+| :--- | :--- | :--- | :--- |
+| [SCanNet](https://github.com/DingLei14/SCanNet) | Joint spatio-temporal modeling of `from-to` semantic transitions with SCanFormer and temporal consistency constraints. | [IEEE TGRS 2024](https://ieeexplore.ieee.org/document/10443352) | [DingLei14/SCanNet](https://github.com/DingLei14/SCanNet) |
+| [Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) | Bi-temporal semantic reasoning with Siamese and cross-temporal reasoning blocks, plus a semantic consistency loss. | [IEEE TGRS 2022](https://ieeexplore.ieee.org/document/9721305) | [DingLei14/Bi-SRNet](https://github.com/DingLei14/Bi-SRNet) |
 
 ## Citation
 
-If you use ChessMamba, please cite:
+If you use ChessMamba, please cite the published paper:
+
+Ding, L., Liu, T., Liu, X., Liu, X., Guo, H., Hu, Y., 2027. ChessMamba: Structure-aware interleaving of state spaces for change detection in remote sensing images. *ISPRS Journal of Photogrammetry and Remote Sensing* 244, 996–1008. [https://doi.org/10.1016/j.isprsjprs.2026.12.024](https://doi.org/10.1016/j.isprsjprs.2026.12.024)
+
+Official version: [https://www.sciencedirect.com/science/article/pii/S0924271626006507](https://www.sciencedirect.com/science/article/pii/S0924271626006507)
 
 ```bibtex
 @article{ding2027chessmamba,
-  title   = {ChessMamba: Structure-Aware Interleaving of State Spaces for Change Detection in Remote Sensing Images},
+  title   = {ChessMamba: Structure-aware interleaving of state spaces for change detection in remote sensing images},
   author  = {Ding, Lei and Liu, Tong and Liu, Xuanguang and Liu, Xiangyun and Guo, Haitao and Hu, Yuxin},
   journal = {ISPRS Journal of Photogrammetry and Remote Sensing},
-  year    = {2027}
+  volume  = {244},
+  pages   = {996--1008},
+  year    = {2027},
+  doi     = {10.1016/j.isprsjprs.2026.12.024},
+  url     = {https://www.sciencedirect.com/science/article/pii/S0924271626006507}
 }
 ```
 

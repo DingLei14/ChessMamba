@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+message: If you use ChessMamba, please cite the published paper.
+title: "ChessMamba: Structure-aware interleaving of state spaces for change detection in remote sensing images"
+authors:
+  - family-names: Ding
+    given-names: Lei
+  - family-names: Liu
+    given-names: Tong
+  - family-names: Liu
+    given-names: Xuanguang
+  - family-names: Liu
+    given-names: Xiangyun
+  - family-names: Guo
+    given-names: Haitao
+  - family-names: Hu
+    given-names: Yuxin
+doi: 10.1016/j.isprsjprs.2026.12.024
+url: https://www.sciencedirect.com/science/article/pii/S0924271626006507
+preferred-citation:
+  type: article
+  title: "ChessMamba: Structure-aware interleaving of state spaces for change detection in remote sensing images"
+  authors:
+    - family-names: Ding
+      given-names: Lei
+    - family-names: Liu
+      given-names: Tong
+    - family-names: Liu
+      given-names: Xuanguang
+    - family-names: Liu
+      given-names: Xiangyun
+    - family-names: Guo
+      given-names: Haitao
+    - family-names: Hu
+      given-names: Yuxin
+  journal: ISPRS Journal of Photogrammetry and Remote Sensing
+  year: 2027
+  volume: 244
+  start: 996
+  end: 1008
+  doi: 10.1016/j.isprsjprs.2026.12.024
+  url: https://www.sciencedirect.com/science/article/pii/S0924271626006507
