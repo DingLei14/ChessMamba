@@ -12,8 +12,6 @@
   <a href="https://www.sciencedirect.com/science/article/pii/S0924271626006507">Paper</a>
   ·
   <a href="https://doi.org/10.1016/j.isprsjprs.2026.12.024">DOI</a>
-  ·
-  <a href="https://github.com/DingLei14/ChessMamba/releases/tag/v1.0">Weights</a>
 </p>
 
 <p align="center">
@@ -109,7 +107,7 @@ We also release Delta-SN6, a multiclass optical-SAR change detection dataset bui
   <img src="assets/delta_sn6_overview.jpg" alt="Delta-SN6 dataset overview" width="920"/>
 </p>
 
-- Download: [Baidu Netdisk](https://pan.baidu.com/s/1xnZo_1lnuusBY2LtmflQbQ), extraction code `uwaa`
+- Download: [Hugging Face](https://huggingface.co/datasets/DeepDiver/Delta-SN6) · [Baidu Netdisk](https://pan.baidu.com/s/1xnZo_1lnuusBY2LtmflQbQ), extraction code `uwaa`
 - Paper: [arXiv:2604.05527](https://arxiv.org/abs/2604.05527)
 - Code: [liuxuanguang/FSTS-Net](https://github.com/liuxuanguang/FSTS-Net)
 
