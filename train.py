@@ -6,9 +6,9 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from datasets import build_dataset
+from datasets import build_dataset, dataset_kwargs_from_config
 from utils.engine import ensure_dir, evaluate_loader, load_config, poly_lr, set_seed, to_device
-from utils.losses import SemanticConsistencyLoss
+from utils.losses import SemanticConsistencyLoss, WeightedBCEWithLogits
 
 
 def parse_args():
@@ -30,6 +30,7 @@ def parse_args():
 
 
 def build_loaders(cfg):
+    extra = dataset_kwargs_from_config(cfg)
     train_set = build_dataset(
         cfg["dataset"],
         cfg["data_root"],
@@ -37,9 +38,15 @@ def build_loaders(cfg):
         crop_size=cfg["crop_size"],
         training=True,
         crop_nums=cfg.get("crop_nums", 4),
+        **extra,
     )
     val_set = build_dataset(
-        cfg["dataset"], cfg["data_root"], "val", crop_size=cfg["crop_size"], training=False
+        cfg["dataset"],
+        cfg["data_root"],
+        "val",
+        crop_size=cfg["crop_size"],
+        training=False,
+        **extra,
     )
     workers = int(cfg.get("num_workers", 4))
     train_loader = DataLoader(
@@ -95,9 +102,22 @@ def confirm_missing_pretrained(allow_no_pretrain=False, pretrained_path=None, re
         raise SystemExit("Training stopped. Load the pretrained weights and try again.")
 
 
-def scd_loss(outputs, batch, sim_loss, ignore_index=0):
+def build_change_loss(cfg):
+    name = str(cfg.get("change_loss", "weighted_bce")).strip().lower()
+    if name in {"bce", "plain_bce"}:
+        return None, "bce"
+    if name in {"weighted_bce", "weightedbce"}:
+        return WeightedBCEWithLogits(), "weighted_bce"
+    raise ValueError(f"Unsupported change_loss: {name}")
+
+
+def scd_loss(outputs, batch, sim_loss, change_loss=None, ignore_index=0):
     sem_t1, sem_t2, change_logits = outputs
-    loss_bce = F.binary_cross_entropy_with_logits(change_logits, batch["label"].float().unsqueeze(1))
+    target = batch["label"].float().unsqueeze(1)
+    if change_loss is None:
+        loss_bce = F.binary_cross_entropy_with_logits(change_logits, target)
+    else:
+        loss_bce = change_loss(change_logits, target)
     loss_sem = 0.5 * (
         F.cross_entropy(sem_t1, batch["label_t1"].long(), ignore_index=ignore_index)
         + F.cross_entropy(sem_t2, batch["label_t2"].long(), ignore_index=ignore_index)
@@ -137,15 +157,17 @@ def main():
 
     from models import build_model
 
-    model = build_model(
-        cfg["task"],
+    model_kwargs = dict(
         num_classes=cfg["num_classes"],
         heterogeneous=cfg.get("heterogeneous", False),
         drop_path_rate=cfg.get("drop_path_rate", 0.1),
         depths=cfg.get("depths", (2, 4, 8, 4)),
         pretrained=want_pretrained,
         pretrained_path=pretrained_path,
-    ).to(device)
+    )
+    if cfg["task"] in {"scd", "semantic"} and cfg.get("semantic_head") is not None:
+        model_kwargs["semantic_head"] = cfg["semantic_head"]
+    model = build_model(cfg["task"], **model_kwargs).to(device)
     if want_pretrained and not getattr(model, "pretrained_loaded", False):
         confirm_missing_pretrained(
             allow_no_pretrain=args.allow_no_pretrain,
@@ -156,6 +178,16 @@ def main():
     train_loader, val_loader = build_loaders(cfg)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"], betas=(0.9, 0.999))
     sim_loss = SemanticConsistencyLoss().to(device)
+    change_loss, change_loss_name = build_change_loss(cfg)
+    if change_loss is not None:
+        change_loss = change_loss.to(device)
+    print(
+        f"[ChessMamba] change_loss={change_loss_name} "
+        f"warmup_epochs={cfg.get('warmup_epochs', 0)} "
+        f"norm={cfg.get('norm', 'imagenet')} "
+        f"augment={cfg.get('augment', 'second')} "
+        f"semantic_head={cfg.get('semantic_head', 'linear')}"
+    )
     ignore_index = int(cfg.get("ignore_index", -100))
     max_iter = max(1, len(train_loader) * cfg["epochs"])
     warmup_iters = int(round(float(cfg.get("warmup_epochs", 0) or 0) * len(train_loader)))
@@ -182,7 +214,9 @@ def main():
             if cfg["task"] == "bcd":
                 loss = F.binary_cross_entropy_with_logits(outputs, batch["label"].float().unsqueeze(1))
             elif cfg["task"] == "scd":
-                loss = scd_loss(outputs, batch, sim_loss, ignore_index=ignore_index)
+                loss = scd_loss(
+                    outputs, batch, sim_loss, change_loss=change_loss, ignore_index=ignore_index
+                )
             else:
                 loss = F.cross_entropy(outputs, batch["label"].long())
 

@@ -11,6 +11,7 @@ from .common import (
     list_images,
     normalize_tensor,
     read_image,
+    second_legacy_augment,
     second_spatial_augment,
     second_spectral_augment,
 )
@@ -84,8 +85,12 @@ class SECOND(Dataset):
     Pre-split train/val folders are also accepted.
     """
 
-    MEAN = np.array([0.4401, 0.4473, 0.4600], dtype=np.float32)
-    STD = np.array([0.1915, 0.1829, 0.1884], dtype=np.float32)
+    SECOND_MEAN = np.array([0.4401, 0.4473, 0.4600], dtype=np.float32)
+    SECOND_STD = np.array([0.1915, 0.1829, 0.1884], dtype=np.float32)
+    IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    MEAN = IMAGENET_MEAN
+    STD = IMAGENET_STD
     NUM_CLASSES = 7
     IGNORE_INDEX = 0
 
@@ -97,12 +102,24 @@ class SECOND(Dataset):
         training=False,
         crop_nums=1,
         split_file=None,
+        norm="imagenet",
+        augment="second",
     ):
         self.root = root
         self.split = split
         self.crop_size = int(crop_size)
         self.training = bool(training)
         self.crop_nums = max(1, int(crop_nums))
+        self.norm = str(norm).strip().lower()
+        self.augment = str(augment).strip().lower()
+        if self.norm in {"imagenet", "image_net", "default"}:
+            self.mean, self.std = self.IMAGENET_MEAN, self.IMAGENET_STD
+        elif self.norm in {"second", "dataset"}:
+            self.mean, self.std = self.SECOND_MEAN, self.SECOND_STD
+        else:
+            raise ValueError(f"Unsupported SECOND norm '{norm}'")
+        if self.augment not in {"second", "current", "legacy", "legacy_6420"}:
+            raise ValueError(f"Unsupported SECOND augment '{augment}'")
         pair_roots = _pair_roots(root, split)
         if not pair_roots:
             raise FileNotFoundError(
@@ -131,12 +148,16 @@ class SECOND(Dataset):
                 f"SECOND split '{split}' is missing {len(missing)} pairs, e.g. {preview}"
             )
 
-        self.spatial_aug = (
-            second_spatial_augment(self.crop_size, extra_targets={"mask2": "mask", "change": "mask"})
-            if self.training
-            else None
-        )
-        self.spectral_aug = second_spectral_augment() if self.training else None
+        extra_targets = {"mask2": "mask", "change": "mask"}
+        if self.training and self.augment in {"legacy", "legacy_6420"}:
+            self.spatial_aug = second_legacy_augment(self.crop_size, extra_targets=extra_targets)
+            self.spectral_aug = None
+        elif self.training:
+            self.spatial_aug = second_spatial_augment(self.crop_size, extra_targets=extra_targets)
+            self.spectral_aug = second_spectral_augment()
+        else:
+            self.spatial_aug = None
+            self.spectral_aug = None
 
     def __len__(self):
         if self.training:
@@ -160,11 +181,12 @@ class SECOND(Dataset):
             sample = self.spatial_aug(image=img1, image2=img2, mask=label1, mask2=label2, change=change)
             img1, img2 = sample["image"], sample["image2"]
             label1, label2, change = sample["mask"], sample["mask2"], sample["change"]
-            img1 = self.spectral_aug(image=img1)["image"]
-            img2 = self.spectral_aug(image=img2)["image"]
+            if self.spectral_aug is not None:
+                img1 = self.spectral_aug(image=img1)["image"]
+                img2 = self.spectral_aug(image=img2)["image"]
         return {
-            "img_t1": normalize_tensor(img1, self.MEAN, self.STD),
-            "img_t2": normalize_tensor(img2, self.MEAN, self.STD),
+            "img_t1": normalize_tensor(img1, self.mean, self.std),
+            "img_t2": normalize_tensor(img2, self.mean, self.std),
             "label_t1": label1.astype(np.int64),
             "label_t2": label2.astype(np.int64),
             "label": change.astype(np.int64),

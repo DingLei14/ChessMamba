@@ -558,16 +558,135 @@ class ChessMambaBCD(_ChessMambaBase):
         return F.interpolate(change_logits, size=input_hw, mode="bilinear", align_corners=False)
 
 
+class PyramidPoolingModule(nn.Module):
+    def __init__(self, in_channels, pool_scales, inner_channels, norm_layer, align_corners):
+        super().__init__()
+        self.pool_scales = pool_scales
+        self.align_corners = align_corners
+        self.stages = nn.ModuleList(
+            [
+                nn.Sequential(
+                    nn.AdaptiveAvgPool2d(output_size=(scale, scale)),
+                    nn.Conv2d(in_channels, inner_channels, kernel_size=1, bias=False),
+                )
+                for scale in pool_scales
+            ]
+        )
+        self.bottleneck = nn.Sequential(
+            nn.Conv2d(
+                in_channels + len(pool_scales) * inner_channels,
+                inner_channels,
+                kernel_size=3,
+                padding=1,
+                bias=False,
+            ),
+            norm_layer(inner_channels),
+            nn.ReLU(inplace=True),
+        )
+
+    def forward(self, x):
+        h, w = x.shape[2:]
+        priors = [x] + [
+            F.interpolate(stage(x), size=(h, w), mode="bilinear", align_corners=self.align_corners)
+            for stage in self.stages
+        ]
+        return self.bottleneck(torch.cat(priors, 1))
+
+
+class UPerFeatureHead(nn.Module):
+    """Multi-scale semantic decoder used by the original SECOND model."""
+
+    def __init__(
+        self,
+        in_channels,
+        fpn_channels=256,
+        pool_scales=(1, 2, 3, 6),
+        norm_layer=nn.BatchNorm2d,
+        align_corners=False,
+    ):
+        super().__init__()
+        self.align_corners = align_corners
+        self.psp_module = PyramidPoolingModule(
+            in_channels[-1], pool_scales, fpn_channels, norm_layer, align_corners
+        )
+        self.lateral_convs = nn.ModuleList()
+        self.fpn_convs = nn.ModuleList()
+        self.upsample_topdown = nn.ModuleList()
+        self.align_upsample = DySample(in_channels=fpn_channels, scale=2, style="lp", groups=4, dyscope=False)
+        for in_channel in in_channels[:-1]:
+            self.lateral_convs.append(
+                nn.Sequential(
+                    nn.Conv2d(in_channel, fpn_channels, kernel_size=1, bias=False),
+                    norm_layer(fpn_channels),
+                    nn.ReLU(inplace=True),
+                )
+            )
+            self.fpn_convs.append(
+                nn.Sequential(
+                    nn.Conv2d(fpn_channels, fpn_channels, kernel_size=3, padding=1, bias=False),
+                    norm_layer(fpn_channels),
+                    nn.ReLU(inplace=True),
+                )
+            )
+            self.upsample_topdown.append(
+                DySample(in_channels=fpn_channels, scale=2, style="lp", groups=4, dyscope=False)
+            )
+        self.fpn_bottleneck = nn.Sequential(
+            nn.Conv2d(len(in_channels) * fpn_channels, fpn_channels, kernel_size=3, padding=1, bias=False),
+            norm_layer(fpn_channels),
+            nn.ReLU(inplace=True),
+        )
+        self.dropout = nn.Dropout2d(0.1)
+
+    def _upsample_to(self, x: torch.Tensor, target_hw: tuple[int, int]) -> torch.Tensor:
+        h, w = x.shape[2], x.shape[3]
+        th, tw = target_hw
+        while (h < th) or (w < tw):
+            x = self.align_upsample(x)
+            h, w = x.shape[2], x.shape[3]
+            if h >= th and w >= tw:
+                break
+        if (h, w) != (th, tw):
+            x = F.interpolate(x, size=target_hw, mode="bilinear", align_corners=self.align_corners)
+        return x
+
+    def forward(self, features):
+        f = self.psp_module(features[-1])
+        fpn_features = [f]
+        step = 0
+        for i in reversed(range(len(features) - 1)):
+            feature = self.lateral_convs[i](features[i])
+            f = self.upsample_topdown[step](f)
+            if f.shape[2:] != feature.shape[2:]:
+                f = F.interpolate(f, size=feature.shape[2:], mode="bilinear", align_corners=self.align_corners)
+            f = feature + f
+            fpn_features.append(self.fpn_convs[i](f))
+            step += 1
+        fpn_features.reverse()
+        for i in range(1, len(fpn_features)):
+            fpn_features[i] = self._upsample_to(fpn_features[i], fpn_features[0].shape[2:])
+        return self.dropout(self.fpn_bottleneck(torch.cat(fpn_features, dim=1)))
+
+
 class ChessMambaSCD(_ChessMambaBase):
     """Semantic change detection variant with shared semantic heads."""
 
-    def __init__(self, num_classes: int = 7, **kwargs):
+    def __init__(self, num_classes: int = 7, semantic_head: str = "linear", **kwargs):
         kwargs.setdefault("heterogeneous", False)
         # Root SCD implementation keeps Chessboard Shuffle in the decoder only.
         kwargs.setdefault("chessboard_encoder", False)
         super().__init__(**kwargs)
         self.num_classes = int(num_classes)
-        self.semantic_head = nn.Conv2d(self.dims[-1], self.num_classes, kernel_size=1)
+        self.semantic_head_name = str(semantic_head).strip().lower()
+        if self.semantic_head_name in {"linear", "conv", "1x1"}:
+            self.semantic_head = nn.Conv2d(self.dims[-1], self.num_classes, kernel_size=1)
+        elif self.semantic_head_name in {"uper", "upernet"}:
+            decoder_out_channels = self.decoder.fpn_channels
+            self.semantic_decoder = UPerFeatureHead(in_channels=self.dims, fpn_channels=decoder_out_channels)
+            self.seg_head_t1 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
+            self.seg_head_t2 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
+        else:
+            raise ValueError(f"Unsupported SCD semantic_head '{semantic_head}'")
         self.change_head = nn.Sequential(
             nn.Conv2d(self.decoder.fpn_channels, 64, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(64),
@@ -579,8 +698,14 @@ class ChessMambaSCD(_ChessMambaBase):
         input_hw = img_t1.shape[-2:]
         feats_t1, feats_t2 = self.encoder(img_t1, img_t2)
         change_feat = self.decoder(feats_t1, feats_t2)
-        sem_t1 = F.interpolate(self.semantic_head(feats_t1[-1]), size=input_hw, mode="bilinear", align_corners=False)
-        sem_t2 = F.interpolate(self.semantic_head(feats_t2[-1]), size=input_hw, mode="bilinear", align_corners=False)
+        if self.semantic_head_name in {"uper", "upernet"}:
+            sem_t1 = self.seg_head_t1(self.semantic_decoder(feats_t1))
+            sem_t2 = self.seg_head_t2(self.semantic_decoder(feats_t2))
+        else:
+            sem_t1 = self.semantic_head(feats_t1[-1])
+            sem_t2 = self.semantic_head(feats_t2[-1])
+        sem_t1 = F.interpolate(sem_t1, size=input_hw, mode="bilinear", align_corners=False)
+        sem_t2 = F.interpolate(sem_t2, size=input_hw, mode="bilinear", align_corners=False)
         change_logits = F.interpolate(self.change_head(change_feat), size=input_hw, mode="bilinear", align_corners=False)
         return sem_t1, sem_t2, change_logits
 

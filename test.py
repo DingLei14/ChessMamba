@@ -4,7 +4,7 @@ import os
 import torch
 from torch.utils.data import DataLoader
 
-from datasets import build_dataset
+from datasets import build_dataset, dataset_kwargs_from_config
 from utils.engine import ensure_dir, evaluate_loader, load_config, set_seed
 
 
@@ -32,19 +32,28 @@ def main():
 
     from models import build_model
 
-    model = build_model(
-        cfg["task"],
+    model_kwargs = dict(
         num_classes=cfg["num_classes"],
         heterogeneous=cfg.get("heterogeneous", False),
         drop_path_rate=cfg.get("drop_path_rate", 0.1),
         depths=cfg.get("depths", (2, 4, 8, 4)),
         pretrained=False,
-    ).to(device)
+    )
+    if cfg["task"] in {"scd", "semantic"} and cfg.get("semantic_head") is not None:
+        model_kwargs["semantic_head"] = cfg["semantic_head"]
+    model = build_model(cfg["task"], **model_kwargs).to(device)
     ckpt = torch.load(args.checkpoint, map_location="cpu")
     state = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
     model.load_state_dict(state, strict=True)
 
-    dataset = build_dataset(cfg["dataset"], cfg["data_root"], args.split, crop_size=cfg["crop_size"], training=False)
+    dataset = build_dataset(
+        cfg["dataset"],
+        cfg["data_root"],
+        args.split,
+        crop_size=cfg["crop_size"],
+        training=False,
+        **dataset_kwargs_from_config(cfg),
+    )
     loader = DataLoader(
         dataset,
         batch_size=cfg.get("val_batch_size", 1),

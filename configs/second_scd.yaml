@@ -20,4 +20,6 @@ tta: true
 num_workers: 4
 seed: 0
 pretrained: true
+change_loss: weighted_bce
+norm: imagenet
 save_dir: outputs/second_scd

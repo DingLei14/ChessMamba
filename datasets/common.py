@@ -129,6 +129,29 @@ def second_spectral_augment():
     return A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1, hue=0.1, p=0.25)
 
 
+def second_legacy_augment(crop_size: int, extra_targets=None):
+    """Joint SECOND transforms used by the earlier 64.20 local recipe."""
+    additional_targets = {"image2": "image"}
+    if extra_targets:
+        additional_targets.update(extra_targets)
+    return A.Compose(
+        [
+            pad_if_needed(crop_size),
+            A.RandomCrop(height=crop_size, width=crop_size),
+            A.VerticalFlip(p=0.5),
+            A.HorizontalFlip(p=0.5),
+            A.Transpose(p=0.5),
+            A.RandomRotate90(p=0.5),
+            A.ShiftScaleRotate(
+                scale_limit=0.5, rotate_limit=0, shift_limit=0.1, p=0.5, border_mode=0
+            ),
+            A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.1, hue=0.1, p=0.5),
+        ],
+        p=0.8,
+        additional_targets=additional_targets,
+    )
+
+
 def normalize_tensor(img: np.ndarray, mean: Iterable[float], std: Iterable[float]):
     mean = np.asarray(mean, dtype=np.float32)
     std = np.asarray(std, dtype=np.float32)
