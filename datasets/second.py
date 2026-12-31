@@ -89,8 +89,8 @@ class SECOND(Dataset):
     SECOND_STD = np.array([0.1915, 0.1829, 0.1884], dtype=np.float32)
     IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    MEAN = IMAGENET_MEAN
-    STD = IMAGENET_STD
+    MEAN = SECOND_MEAN
+    STD = SECOND_STD
     NUM_CLASSES = 7
     IGNORE_INDEX = 0
 
@@ -102,8 +102,8 @@ class SECOND(Dataset):
         training=False,
         crop_nums=1,
         split_file=None,
-        norm="imagenet",
-        augment="second",
+        norm="second",
+        augment="legacy_6420",
     ):
         self.root = root
         self.split = split

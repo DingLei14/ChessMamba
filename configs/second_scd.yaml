@@ -11,7 +11,7 @@ epochs: 50
 lr: 0.0005
 weight_decay: 0.0005
 poly_power: 1.5
-warmup_epochs: 5
+warmup_epochs: 0
 drop_path_rate: 0.1
 depths: [2, 4, 8, 4]
 ignore_index: 0
@@ -21,6 +21,7 @@ num_workers: 4
 seed: 0
 pretrained: true
 change_loss: weighted_bce
-norm: imagenet
+norm: second
+augment: legacy_6420
 semantic_head: uper
 save_dir: outputs/second_scd

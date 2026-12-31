@@ -184,8 +184,8 @@ def main():
     print(
         f"[ChessMamba] change_loss={change_loss_name} "
         f"warmup_epochs={cfg.get('warmup_epochs', 0)} "
-        f"norm={cfg.get('norm', 'imagenet')} "
-        f"augment={cfg.get('augment', 'second')} "
+        f"norm={cfg.get('norm', 'second')} "
+        f"augment={cfg.get('augment', 'legacy_6420')} "
         f"semantic_head={cfg.get('semantic_head', 'uper')}"
     )
     ignore_index = int(cfg.get("ignore_index", -100))
