@@ -22,4 +22,5 @@ seed: 0
 pretrained: true
 change_loss: weighted_bce
 norm: imagenet
+semantic_head: uper
 save_dir: outputs/second_scd

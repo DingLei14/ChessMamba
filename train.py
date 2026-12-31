@@ -186,7 +186,7 @@ def main():
         f"warmup_epochs={cfg.get('warmup_epochs', 0)} "
         f"norm={cfg.get('norm', 'imagenet')} "
         f"augment={cfg.get('augment', 'second')} "
-        f"semantic_head={cfg.get('semantic_head', 'linear')}"
+        f"semantic_head={cfg.get('semantic_head', 'uper')}"
     )
     ignore_index = int(cfg.get("ignore_index", -100))
     max_iter = max(1, len(train_loader) * cfg["epochs"])

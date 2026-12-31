@@ -669,24 +669,21 @@ class UPerFeatureHead(nn.Module):
 
 
 class ChessMambaSCD(_ChessMambaBase):
-    """Semantic change detection variant with shared semantic heads."""
+    """Semantic change detection variant with a UPer semantic decoder."""
 
-    def __init__(self, num_classes: int = 7, semantic_head: str = "linear", **kwargs):
+    def __init__(self, num_classes: int = 7, semantic_head: str = "uper", **kwargs):
         kwargs.setdefault("heterogeneous", False)
         # Root SCD implementation keeps Chessboard Shuffle in the decoder only.
         kwargs.setdefault("chessboard_encoder", False)
         super().__init__(**kwargs)
         self.num_classes = int(num_classes)
-        self.semantic_head_name = str(semantic_head).strip().lower()
-        if self.semantic_head_name in {"linear", "conv", "1x1"}:
-            self.semantic_head = nn.Conv2d(self.dims[-1], self.num_classes, kernel_size=1)
-        elif self.semantic_head_name in {"uper", "upernet"}:
-            decoder_out_channels = self.decoder.fpn_channels
-            self.semantic_decoder = UPerFeatureHead(in_channels=self.dims, fpn_channels=decoder_out_channels)
-            self.seg_head_t1 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
-            self.seg_head_t2 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
-        else:
+        semantic_head_name = str(semantic_head).strip().lower()
+        if semantic_head_name not in {"uper", "upernet"}:
             raise ValueError(f"Unsupported SCD semantic_head '{semantic_head}'")
+        decoder_out_channels = self.decoder.fpn_channels
+        self.semantic_decoder = UPerFeatureHead(in_channels=self.dims, fpn_channels=decoder_out_channels)
+        self.seg_head_t1 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
+        self.seg_head_t2 = nn.Conv2d(decoder_out_channels, self.num_classes, kernel_size=1)
         self.change_head = nn.Sequential(
             nn.Conv2d(self.decoder.fpn_channels, 64, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(64),
@@ -698,12 +695,8 @@ class ChessMambaSCD(_ChessMambaBase):
         input_hw = img_t1.shape[-2:]
         feats_t1, feats_t2 = self.encoder(img_t1, img_t2)
         change_feat = self.decoder(feats_t1, feats_t2)
-        if self.semantic_head_name in {"uper", "upernet"}:
-            sem_t1 = self.seg_head_t1(self.semantic_decoder(feats_t1))
-            sem_t2 = self.seg_head_t2(self.semantic_decoder(feats_t2))
-        else:
-            sem_t1 = self.semantic_head(feats_t1[-1])
-            sem_t2 = self.semantic_head(feats_t2[-1])
+        sem_t1 = self.seg_head_t1(self.semantic_decoder(feats_t1))
+        sem_t2 = self.seg_head_t2(self.semantic_decoder(feats_t2))
         sem_t1 = F.interpolate(sem_t1, size=input_hw, mode="bilinear", align_corners=False)
         sem_t2 = F.interpolate(sem_t2, size=input_hw, mode="bilinear", align_corners=False)
         change_logits = F.interpolate(self.change_head(change_feat), size=input_hw, mode="bilinear", align_corners=False)
